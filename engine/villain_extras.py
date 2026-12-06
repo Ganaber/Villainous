@@ -1,7 +1,12 @@
 from enum import Enum
 
-# This enum is used for all villain extra tokens, decks, and other stuff that's not shared between all villains
 class VillainExtras(Enum):
+    """Keys for villain-specific pieces stored in ``Villain.extras``.
+
+    These are the *kinds* of extra, not the extras themselves. A villain only
+    fills in the keys it uses, e.g. ``{VillainExtras.RESOURCES: poison}``.
+    """
+
     DECK = 1
     # Facilier's Fortune Pile
     # Yzma's Fate Deck???

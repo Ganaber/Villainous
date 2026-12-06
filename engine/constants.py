@@ -93,6 +93,18 @@ EFFECT: Final[str] = "EFFECT"
 CONDITION: Final[str] = "CONDITION"
 HERO: Final[str] = "HERO"
 
+# ===== END OF COMMON WORDS =====
+
+# ===== START OF ACTION INTENTS =====
+MOVE: Final[str] = "MOVE"
+PLAY_CARD: Final[str] = "PLAY_CARD"
+GAIN_POWER: Final[str] = "GAIN_POWER"
+VANQUISH: Final[str] = "VANQUISH"
+DISCARD: Final[str] = "DISCARD"
+ACTIVATE: Final[str] = "ACTIVATE"
+
+# ===== END OF ACTION INTENTS =====
+
 
 # ===== VILLAIN-SPECIFIC CONSTANTS =====
 import engine.villains.prince_john.const as wtia_prince_john

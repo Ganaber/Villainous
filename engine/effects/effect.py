@@ -7,29 +7,48 @@ if TYPE_CHECKING:
     from engine.game_state import GameState
 
 
-EffectFunction: TypeAlias = Callable[["GameState"], None] | list["EffectFunction"]
+EffectFunction: TypeAlias = Callable[["GameState"], None]
+# An effect holds one function, another Effect, or a nested list of either.
+EffectPart: TypeAlias = "Effect | EffectFunction | list[EffectPart]"
+
 
 class Effect:
-    def __init__(self, name: str, description: str, function: EffectFunction) -> None:
-        self.name = name
-        self.description = description
-        self.function = function
+    """A named change to the game state, applied in order.
+
+    ``function`` may be a callable, another ``Effect``, or a (nested) list of
+    those. One trigger can therefore do several things, e.g. a card's ON_MOVE
+    might gain power and then give the player a card.
+    """
+
+    def __init__(self, name: str, function: EffectPart, description: str = "") -> None:
+        # Tolerate the older positional order Effect(name, description, function).
+        if isinstance(function, str) and not isinstance(description, str):
+            function, description = description, function
+        self.name: str = name
+        self.function: EffectPart = function
+        self.description: str = description or name
 
     def execute(self, game_state: GameState) -> None:
+        self._run(self.function, game_state, set())
 
-        # run effects in lists/sublists
-        def run_effect(effect_function: EffectFunction) -> None:
-            if isinstance(effect_function, list):
-                for nested_item in effect_function:
-                    run_effect(nested_item)
-                return
+    def _run(self, part: EffectPart, game_state: GameState, seen: set[int]) -> None:
+        if isinstance(part, (Effect, list)):
+            if id(part) in seen:
+                raise ValueError(f"Effect {self.name!r} contains itself")
+            seen.add(id(part))
 
-            effect_function(game_state)
+        if isinstance(part, Effect):
+            part._run(part.function, game_state, seen)
+        elif isinstance(part, list):
+            for item in part:
+                self._run(item, game_state, seen)
+        else:
+            part(game_state)
 
-        # if list, run each item in list
-        if isinstance(self.function, list):
-            for item in self.function:
-                run_effect(item)
-            return
+    @classmethod
+    def sequence(cls, name: str, *parts: EffectPart, description: str = "") -> "Effect":
+        """Combine several effects/functions into one effect that runs in order."""
+        return cls(name=name, function=list(parts), description=description)
 
-        self.function(game_state) # call the effect function
+    def __repr__(self) -> str:
+        return f"Effect({self.name!r})"

@@ -1,56 +1,92 @@
+"""Board action factories.
+
+Each function wraps an effect from ``engine.effects.common`` in an ``Action``
+with a label and an intent. Board actions are built before the game exists, so
+they take no player: the effect resolves the current player at execution time.
+"""
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from engine.actions.action import Action
 from engine.cards.card import Card
+from engine.constants import ACTIVATE, DISCARD, FATE, GAIN_POWER, MOVE, PLAY_CARD, VANQUISH
 import engine.effects.common as effects
-from engine.location import Location
-from engine.player import Player
 
 if TYPE_CHECKING:
-    from engine.game_state import GameState
+    from engine.location import Location
+    from engine.player import Player
+
+
+def _location_name(location: "Location | str | int") -> str:
+    return location.name if hasattr(location, "name") else str(location)
+
 
 # ===== Common actions on boards =====
-
 def gain_power(amount: int) -> Action:
     return Action(
         name=f"Gain {amount} Power",
-        effect=effects.common.create_gain_power_effect(amount),
+        effect=effects.gain_power(amount),
+        intent=GAIN_POWER,
     )
 
-def play_card(card: Card) -> Action:
+
+def play_card(card: Card, location: "Location | str | int | None" = None,
+              top: bool = False) -> Action:
     return Action(
         name=f"Play {card.name}",
-        effect=effects.common.create_play_card_effect(card),
+        effect=effects.play_card(card, location, top),
+        intent=PLAY_CARD,
     )
 
-def activate(activated_effect: effects.Effect) -> Action:
+
+def activate(activated: effects.Effect | Card) -> Action:
     return Action(
-        name=f"Activate {activated_effect.name}",
-        effect=effects.common.create_activate_effect(activated_effect),
+        name=f"Activate {activated.name}",
+        effect=effects.activate(activated),
+        intent=ACTIVATE,
     )
 
-def fate(fated_player: "Player") -> Action:
+
+def fate(fated_player: "Player | str | None" = None) -> Action:
     return Action(
-        name=f"Fate {fated_player.name}",
-        effect=effects.common.create_fate_effect(fated_player),
+        name="Fate",
+        effect=effects.fate(fated_player),
+        intent=FATE,
     )
 
-def move_ally_or_item(moved_card: Card, new_location: "Location") -> Action:
+
+def move_ally_or_item(card: Card, new_location: "Location | str | int",
+                      adjacent: bool = True) -> Action:
     return Action(
-        name=f"Move {moved_card.name} to {new_location.name}",
-        effect=effects.common.create_move_ally_or_item_effect(moved_card, new_location),
+        name=f"Move {card.name} to {_location_name(new_location)}",
+        effect=effects.move_ally_or_item(card, new_location, adjacent),
+        intent=MOVE,
     )
 
-def move_hero(moved_card: Card, new_location: "Location") -> Action:
+
+def move_hero(card: Card, new_location: "Location | str | int",
+              adjacent: bool = True) -> Action:
     return Action(
-        name=f"Move Hero to {new_location.name}",
-        effect=effects.common.create_move_hero_effect(moved_card, new_location),
+        name=f"Move Hero to {_location_name(new_location)}",
+        effect=effects.move_hero(card, new_location, adjacent),
+        intent=MOVE,
     )
 
-def vanquish(vanquished_card: Card) -> Action:
+
+def vanquish(hero: Card, allies: list[Card]) -> Action:
     return Action(
-        name=f"Vanquish {vanquished_card.name}",
-        effect=effects.common.create_vanquish_effect(vanquished_card),
+        name=f"Vanquish {hero.name}",
+        effect=effects.vanquish(hero, allies),
+        intent=VANQUISH,
+    )
+
+
+def discard_cards(cards: list[Card]) -> Action:
+    return Action(
+        name=f"Discard {len(cards)} Card(s)",
+        effect=effects.discard_cards(cards),
+        intent=DISCARD,
     )
 
 # ===== End of common actions on boards =====

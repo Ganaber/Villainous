@@ -1,37 +1,38 @@
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Callable
 
 from engine.effects.effect import Effect
 from engine.cards.trigger_type import TriggerType
 from engine.game_object import GameObject
-import engine.constants as const
 
 if TYPE_CHECKING:
     from engine.game_state import GameState
 
-# Abstract class. Has subclasses for Ally, Hero, Item, Effect, Condition, and Custom
+# A card is data plus triggers: its behaviour comes from the effects it is given,
+# so the same class covers every villain. Subclasses add fields (strength, etc).
 class Card(GameObject):
 
-    def __init__(self, name: str, cost: int, 
-                 front_image_path: str, 
-                 back_image_path: str, 
-                 type: str, deck_type: str, 
-                 can_play: Callable,
-                 effects: dict[TriggerType, Effect]) -> None:
+    def __init__(self, name: str, cost: int,
+                 front_image_path: str,
+                 back_image_path: str,
+                 type: str, deck_type: str,
+                 effects: dict[TriggerType, Effect] | None = None,
+                 can_play: Callable[["GameState"], bool] | None = None,
+                 strength: int | None = None) -> None:
         super().__init__(front_image_path, back_image_path)
-        self.name = name
-        self.cost = cost
-        self.effects = effects
-        self.type = type # Ally, Item, Effect, Hero, Condition, etc
-        self.deck_type = deck_type # Villain or Fate usuallys
-        self.attached_items = []
-        self.play = can_play
+        self.name: str = name
+        self.cost: int = cost
+        self.type: str = type            # ALLY, ITEM, EFFECT, CONDITION, HERO...
+        self.deck_type: str = deck_type  # VILLAIN or FATE
+        self.effects: dict[TriggerType, Effect] = dict(effects or {})
+        self.can_play: Callable[["GameState"], bool] = can_play or (lambda game_state: True)
+        self.strength: int | None = strength
+        self.attached_items: list[Card] = []
 
-    # each card will have their own can play method
-    def can_play(self, game_state: "GameState") -> bool:
-        can = self.play()
-        if isinstance(can, bool):
-            return can
-        return False # TODO: Add error function here
+    # Whether this card may be played right now. Defaults to always playable.
+    def is_playable(self, game_state: "GameState") -> bool:
+        return bool(self.can_play(game_state))
 
     # when this card is played to the board
     def on_play(self, game_state: "GameState") -> None:
@@ -57,3 +58,6 @@ class Card(GameObject):
     def on_activate(self, game_state: "GameState") -> None:
         if TriggerType.ON_ACTIVATE in self.effects:
             self.effects[TriggerType.ON_ACTIVATE].execute(game_state)
+
+    def __repr__(self) -> str:
+        return f"Card({self.name!r}, {self.type})"
