@@ -1,14 +1,17 @@
 import random
 from engine.cards.card import Card
 
-# Both piles are stored bottom-first: index 0 is the bottom card, index -1 (end of list) is the top card. Drawing pops from end
+# Both piles are bottom-first: index 0 is the bottom card, index -1 (end of list) is the top card. Drawing pops from end
 class Deck:
-    def __init__(self, cards: list[Card]):
-        self.draw_pile = cards
-        self.discard_pile = []
+    def __init__(self, cards: list[Card]) -> None:
+        self.draw_pile: list[Card] = list(cards)
+        self.discard_pile: list[Card] = []
 
     # Remove top `amount` cards from draw pile. Automatically recycles the discard pile when the draw pile runs out mid-draw
     def draw(self, amount: int = 1) -> list[Card]:
+        if amount < 0:
+            raise ValueError(f"Cannot draw a negative number of cards: {amount}")
+
         drawn_cards = []
         for _ in range(amount):
             if not self.draw_pile:
@@ -18,9 +21,10 @@ class Deck:
             drawn_cards.append(self.draw_pile.pop())
         return drawn_cards
 
-    # Add `cards` to discard pile
-    def discard(self, cards: list[Card]) -> None:
-        self.discard_pile.extend(cards)
+    # Add `cards` to discard pile. A single card is also accepted; it becomes the new top of the discard pile.
+    def discard(self, cards: Card | list[Card]) -> None:
+        card_list = cards if isinstance(cards, (list, tuple)) else [cards]
+        self.discard_pile.extend(card_list)
 
     # Shuffle the draw pile in place
     def shuffle(self) -> None:
@@ -33,11 +37,14 @@ class Deck:
         self.shuffle()
 
     # Removes card from draw pile or discard pile. No way to retrieve
-    def delete(self, card: Card) -> None:
+    def delete(self, card: Card) -> bool:
         if card in self.draw_pile:
             self.draw_pile.remove(card)
-        elif card in self.discard_pile:
+            return True
+        if card in self.discard_pile:
             self.discard_pile.remove(card)
+            return True
+        return False
 
     # Put card on top of the draw pile, where the next draw will take it
     def put_on_top(self, card: Card) -> None:
@@ -47,8 +54,10 @@ class Deck:
     def put_on_bottom(self, card: Card) -> None:
         self.draw_pile.insert(0, card)
 
-    # Insert card at a specific index in the draw pile (0 = bottom)
+    # Insert card at a specific index in the draw pile (0 = bottom, len = top)
     def insert_card(self, card: Card, position: int) -> None:
+        if not 0 <= position <= len(self.draw_pile):
+            raise IndexError(f"position {position} is outside 0..{len(self.draw_pile)}")
         self.draw_pile.insert(position, card)
 
     # Find card by name in draw or discard pile
@@ -68,6 +77,16 @@ class Deck:
             if card.name == card_name:
                 return card
         return None
+
+    # Top card of the draw pile without removing it, or None if empty
+    def top_card(self) -> Card | None:
+        return self.draw_pile[-1] if self.draw_pile else None
+
+    def is_empty(self) -> bool:
+        return not self.draw_pile and not self.discard_pile
+
+    def __len__(self) -> int:
+        return len(self.draw_pile)
 
     def get_all_cards(self) -> list[Card]:
         return self.draw_pile + self.discard_pile
