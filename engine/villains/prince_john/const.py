@@ -35,6 +35,14 @@ FRIAR_TUCKS_CHURCH: Final[str] = "Friar Tuck's Church"
 NOTTINGHAM: Final[str] = "Nottingham"
 THE_JAIL: Final[str] = "The Jail"
 
+# ===== Win condition =====
+# Prince John wins by starting his turn with this much Power.
+WIN_POWER: Final[int] = 20
+
+# ===== Board =====
+BOARD_IMAGE_PATH: Final[str] = "public/wtia_prince_john/wtia_prince_john_board.webp"
+MOVER_IMAGE_PATH: Final[str] = "public/wtia_prince_john/wtia_prince_john_mover.webp"
+
 # ===== Image paths =====
 VILLAIN_CARD_BACK_IMAGE_PATH: Final[str] = "public/wtia_prince_john/wtia_prince_john_card_back.webp"
 FATE_CARD_BACK_IMAGE_PATH: Final[str] = "public/wtia_prince_john/wtia_prince_john_fate_card_back.webp"

@@ -19,9 +19,15 @@ class Action:
         self.name: str = name
         self.effect: Effect = effect
         self.intent: str = intent
+        self.used_this_turn: bool = False
 
     def do_action(self, game_state: "GameState") -> None:
         self.effect.execute(game_state)
+        self.used_this_turn = True
+
+    def reset(self) -> None:
+        """Clear the once-per-turn flag (called at the start of a turn)."""
+        self.used_this_turn = False
 
     def __repr__(self) -> str:
         return f"Action({self.name!r}, intent={self.intent!r})"

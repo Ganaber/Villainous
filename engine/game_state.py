@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+from typing import Sequence, TypeVar
+
+from engine.choices import ChoiceError, Chooser, FirstChoice
 from engine.player import Player
 from engine.turn_state import TurnState
+
+T = TypeVar("T")
 
 
 class GameState:
@@ -9,9 +14,12 @@ class GameState:
 
     Drives the turn state machine via ``advance_turn_stage``. Player indices are
     0-based here; the UI snapshot adds 1 when it presents them.
+
+    Decisions (which card to play, where to move) go through ``choose``, which
+    delegates to the installed ``Chooser`` -- a human UI now, an AI bot later.
     """
 
-    def __init__(self, players: list[Player]) -> None:
+    def __init__(self, players: list[Player], chooser: Chooser | None = None) -> None:
         self.players: list[Player] = list(players)
         self.current_player_index: int = 0
         self.turn_stage: TurnState = TurnState.BEFORE_GAME
@@ -20,6 +28,14 @@ class GameState:
         self.last_event: str = ""
         self.event_log: list[str] = []
         self._resume_stage: TurnState | None = None
+        self.chooser: Chooser = chooser or FirstChoice()
+        # The player whose card is currently resolving. Differs from the current
+        # player for condition cards played on an opponent's turn.
+        self.resolving_player: Player | None = None
+        # The card currently resolving, so effects can reference "this card".
+        self.resolving_card: object | None = None
+        # The location the resolving card was at (e.g. a defeated hero's location).
+        self.resolving_location: object | None = None
 
     # ===== Setup =====
     def setup(self, starting_power: int = 0) -> None:
@@ -90,6 +106,13 @@ class GameState:
             self.get_current_player().refill_hand()
         elif self.turn_stage is TurnState.START_OF_TURN:
             self.check_winner()
+            # Actions are once-per-turn; clear last turn's usage.
+            for location in self.get_current_player().board.locations:
+                for action in location.top_actions + location.bottom_actions:
+                    action.reset()
+            # Start-of-turn abilities (e.g. Sheriff of Nottingham) fire here.
+            from engine.effects.common import fire_start_of_turn
+            fire_start_of_turn(self.get_current_player(), self)
 
     # ===== Interrupts =====
     def pause(self, stage: TurnState = TurnState.PAUSED) -> None:
@@ -115,6 +138,32 @@ class GameState:
                 self.log(f"{player.username} ({player.villain.name}) wins!")
                 return index
         return None
+
+    # ===== Choices =====
+    def set_chooser(self, chooser: Chooser) -> None:
+        """Install the decision-maker (human UI or AI bot)."""
+        self.chooser = chooser
+
+    def choose(self, prompt: str, options: Sequence[T]) -> T:
+        """Ask the chooser to pick one of ``options``.
+
+        Effects call this instead of deciding themselves. Raises if there is
+        nothing to choose from.
+        """
+        if not options:
+            raise ChoiceError(f"No options for {prompt!r}")
+        return self.chooser.choose(prompt, options)
+
+    def choose_many(self, prompt: str, options: Sequence[T],
+                    min_count: int = 0, max_count: int | None = None) -> list[T]:
+        """Ask the chooser to pick a subset of ``options``."""
+        if len(options) < min_count:
+            raise ChoiceError(f"Not enough options for {prompt!r}")
+        return self.chooser.choose_many(prompt, options, min_count, max_count)
+
+    def confirm(self, prompt: str) -> bool:
+        """Ask a yes/no question (for optional effects)."""
+        return bool(self.chooser.choose(prompt, [True, False]))
 
     # ===== Event log =====
     def log(self, message: str) -> None:

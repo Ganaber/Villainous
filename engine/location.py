@@ -1,5 +1,6 @@
 from engine.actions.action import Action
 from engine.cards.card import Card
+from engine.constants import HERO
 from engine.token import Token
 
 class Location():
@@ -47,4 +48,17 @@ class Location():
 
     def is_empty(self) -> bool:
         return not self.top_cards and not self.bottom_cards
+
+    # A hero at this location covers the top actions (bottom actions stay open).
+    def is_covered(self) -> bool:
+        return any(getattr(card, "type", "") == HERO for card in self.top_cards)
+
+    # Actions the mover may actually use here. Sir Hiss (unlock_actions) reopens
+    # the covered top actions while it is present.
+    def available_actions(self) -> list[Action]:
+        if not self.is_covered():
+            return self.top_actions + self.bottom_actions
+        if any(getattr(card, "unlock_actions", False) for card in self.bottom_cards):
+            return self.top_actions + self.bottom_actions
+        return list(self.bottom_actions)
 

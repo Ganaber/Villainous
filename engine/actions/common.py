@@ -11,15 +11,36 @@ from typing import TYPE_CHECKING
 from engine.actions.action import Action
 from engine.cards.card import Card
 from engine.constants import ACTIVATE, DISCARD, FATE, GAIN_POWER, MOVE, PLAY_CARD, VANQUISH
+from engine.effects.effect import Effect
 import engine.effects.common as effects
 
 if TYPE_CHECKING:
+    from engine.game_state import GameState
     from engine.location import Location
     from engine.player import Player
 
 
 def _location_name(location: "Location | str | int") -> str:
     return location.name if hasattr(location, "name") else str(location)
+
+
+def pending(name: str, intent: str) -> Action:
+    """A board action whose target is chosen at play time.
+
+    The board is static, so actions like "Play a Card" or "Fate" cannot name a
+    specific card. The effect asks the GameState's chooser instead.
+    """
+    builders = {
+        PLAY_CARD: lambda: effects.play_card(),
+        FATE: lambda: effects.fate(),
+        VANQUISH: lambda: effects.vanquish(),
+        MOVE: lambda: effects.move_ally_or_item(),
+        DISCARD: lambda: effects.discard_cards(),
+    }
+    builder = builders.get(intent)
+    if builder is None:
+        raise ValueError(f"No chooser-backed effect for intent {intent!r}")
+    return Action(name=name, effect=builder(), intent=intent)
 
 
 # ===== Common actions on boards =====

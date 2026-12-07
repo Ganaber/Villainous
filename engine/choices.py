@@ -1,0 +1,96 @@
+"""Choice layer.
+
+Some actions need a decision: which card to play, where to move, which hero to
+vanquish. Effects never decide themselves -- they ask the GameState, which
+delegates to a Chooser. A human UI supplies one; an AI bot will supply another.
+Keeping the decision behind this interface means the engine never knows who is
+deciding.
+
+To add an AI: implement ``Chooser`` (one method) and assign it with
+``GameState.set_chooser(...)``. Nothing else in the engine needs to change.
+"""
+from __future__ import annotations
+
+import random
+from typing import Protocol, Sequence, TypeVar, runtime_checkable
+
+T = TypeVar("T")
+
+
+class ChoiceError(Exception):
+    """Raised when a choice cannot be made (no options, or no chooser set)."""
+
+
+@runtime_checkable
+class Chooser(Protocol):
+    """Answers choices. Implement this for a human UI or an AI bot."""
+
+    def choose(self, prompt: str, options: Sequence[T]) -> T:
+        """Return one of ``options``. Must return an element of ``options``."""
+        ...
+
+    def choose_many(self, prompt: str, options: Sequence[T],
+                    min_count: int = 0, max_count: int | None = None) -> list[T]:
+        """Return a subset of ``options`` (for vanquish, discard, etc.)."""
+        ...
+
+
+class FirstChoice:
+    """Deterministic: always takes the first option(s). Good for tests and replays."""
+
+    def choose(self, prompt: str, options: Sequence[T]) -> T:
+        if not options:
+            raise ChoiceError(f"No options for {prompt!r}")
+        return options[0]
+
+    def choose_many(self, prompt: str, options: Sequence[T],
+                    min_count: int = 0, max_count: int | None = None) -> list[T]:
+        if len(options) < min_count:
+            raise ChoiceError(f"Not enough options for {prompt!r}")
+        limit = len(options) if max_count is None else max_count
+        return list(options[:limit])
+
+
+class RandomChoice:
+    """Picks at random. A placeholder bot until the real AI exists."""
+
+    def __init__(self, seed: int | None = None) -> None:
+        self._random = random.Random(seed)
+
+    def choose(self, prompt: str, options: Sequence[T]) -> T:
+        if not options:
+            raise ChoiceError(f"No options for {prompt!r}")
+        return self._random.choice(list(options))
+
+    def choose_many(self, prompt: str, options: Sequence[T],
+                    min_count: int = 0, max_count: int | None = None) -> list[T]:
+        if len(options) < min_count:
+            raise ChoiceError(f"Not enough options for {prompt!r}")
+        limit = len(options) if max_count is None else min(max_count, len(options))
+        count = self._random.randint(min_count, limit)
+        return self._random.sample(list(options), count)
+
+
+class ScriptedChoice:
+    """Returns pre-set answers in order. For tests and replays."""
+
+    def __init__(self, answers: list) -> None:
+        self._answers = list(answers)
+
+    def choose(self, prompt: str, options: Sequence[T]) -> T:
+        if not self._answers:
+            raise ChoiceError(f"Ran out of scripted answers for {prompt!r}")
+        answer = self._answers.pop(0)
+        if answer not in options:
+            raise ChoiceError(f"Scripted answer {answer!r} is not valid for {prompt!r}")
+        return answer
+
+    def choose_many(self, prompt: str, options: Sequence[T],
+                    min_count: int = 0, max_count: int | None = None) -> list[T]:
+        if not self._answers:
+            raise ChoiceError(f"Ran out of scripted answers for {prompt!r}")
+        answer = self._answers.pop(0)
+        chosen = list(answer)
+        if any(item not in options for item in chosen):
+            raise ChoiceError(f"Scripted answer {answer!r} is not valid for {prompt!r}")
+        return chosen
