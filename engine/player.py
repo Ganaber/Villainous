@@ -26,6 +26,7 @@ class Player:
         self.power: Resource = Resource(0, "Power")
         self.hand: list[Card] = []
         self.mover_location: int = -1  # starts off the board (portrait)
+        self.has_moved: bool = False  # the mover may move only once per turn
 
     # Shuffle both decks, take starting power, draw opening hand. Call once at start of game
     def setup(self, starting_power: int = 0) -> None:
@@ -34,6 +35,7 @@ class Player:
         self.power.set_resource(starting_power)
         self.hand.clear()
         self.mover_location = -1
+        self.has_moved = False
         self.refill_hand()
 
     def gain_power(self, amount: int) -> int:
@@ -79,11 +81,14 @@ class Player:
     # The mover may go to any location except the one it's already on, at the start of turn
     def move_mover(self, new_location: int) -> bool:
         # TODO: Account for Maleficent's and Syndrome's stay at current location
+        if self.has_moved:
+            return False
         if not 0 <= new_location < len(self.board):
             return False
         if new_location == self.mover_location:
             return False
         self.mover_location = new_location
+        self.has_moved = True
         return True
 
     def is_on_board(self) -> bool:

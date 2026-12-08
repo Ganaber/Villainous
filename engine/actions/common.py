@@ -35,7 +35,7 @@ def pending(name: str, intent: str) -> Action:
         FATE: lambda: effects.fate(),
         VANQUISH: lambda: effects.vanquish(),
         MOVE: lambda: effects.move_ally_or_item(),
-        DISCARD: lambda: effects.discard_cards(),
+        DISCARD: lambda: effects.discard_cards(count=None, min_count=0),
     }
     builder = builders.get(intent)
     if builder is None:

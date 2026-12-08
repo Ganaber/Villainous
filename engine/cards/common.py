@@ -24,6 +24,11 @@ def _allies_on_board(player: "Player") -> int:
                for card in location.bottom_cards if card.type == const.ALLY)
 
 
+def _heroes_on_board(player: "Player") -> int:
+    return sum(1 for location in player.board.locations
+               for card in location.top_cards if card.type == const.HERO)
+
+
 # ===== Used for can_play =====
 def can_pay_cost(cost: int) -> PlayCondition:
     """Playable only if the owner can afford ``cost``."""
@@ -36,6 +41,27 @@ def king_richard_stopper() -> PlayCondition:
     """Playable only while King Richard is NOT on the owner's board."""
     def predicate(game_state: "GameState", owner: "Player") -> bool:
         return not owner.board.contains(const.wtia_prince_john.KING_RICHARD)
+    return predicate
+
+
+def requires_ally_on_board() -> PlayCondition:
+    """Playable only while the owner has at least one ally on the board.
+
+    Used by items that attach to an ally (Bow and Arrows), so they cannot be
+    played with nothing to attach to.
+    """
+    def predicate(game_state: "GameState", owner: "Player") -> bool:
+        return _allies_on_board(owner) > 0
+    return predicate
+
+
+def requires_hero_on_board() -> PlayCondition:
+    """Playable only while the owner has at least one hero on the board.
+
+    Used by fate cards that need a hero to target (Steal from the Rich).
+    """
+    def predicate(game_state: "GameState", owner: "Player") -> bool:
+        return _heroes_on_board(owner) > 0
     return predicate
 
 

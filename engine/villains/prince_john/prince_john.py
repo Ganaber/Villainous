@@ -50,7 +50,8 @@ class PrinceJohn(Villain):
 
         def bow_and_arrows() -> Card:
             return Card(const.BOW_AND_ARROWS, 1, const.BOW_AND_ARROWS_FRONT_IMAGE_PATH, const.VILLAIN_CARD_BACK_IMAGE_PATH, g_const.ITEM, g_const.VILLAIN,
-                        strength=1, attaches_to=g_const.ALLY, protects_ally=True)
+                        strength=1, attaches_to=g_const.ALLY, protects_ally=True,
+                        can_play=card_functions.requires_ally_on_board())
 
         def cowardice() -> Card:
             return Card(const.COWARDICE, 0, const.COWARDICE_FRONT_IMAGE_PATH, const.VILLAIN_CARD_BACK_IMAGE_PATH, g_const.CONDITION, g_const.VILLAIN,
@@ -74,6 +75,7 @@ class PrinceJohn(Villain):
         def golden_arrow() -> Card:
             return Card(const.GOLDEN_ARROW, 0, const.GOLDEN_ARROW_FRONT_IMAGE_PATH, const.VILLAIN_CARD_BACK_IMAGE_PATH, g_const.ITEM, g_const.VILLAIN,
                         attaches_to=g_const.ALLY,
+                        can_play=card_functions.requires_ally_on_board(),
                         effects={TriggerType.ON_VANQUISH: effects.gain_power(2)})
 
         def intimidation() -> Card:
@@ -124,6 +126,7 @@ class PrinceJohn(Villain):
 
         def steal_from_the_rich() -> Card:
             return Card(const.STEAL_FROM_THE_RICH, 0, const.STEAL_FROM_THE_RICH_FRONT_IMAGE_PATH, const.FATE_CARD_BACK_IMAGE_PATH, g_const.EFFECT, g_const.FATE,
+                        can_play=card_functions.requires_hero_on_board(),
                         effects={TriggerType.ON_PLAY: effects.steal_power_to_hero(g_const.WTIA_PRINCE_JOHN)})
 
         def alan_a_dale() -> Card:

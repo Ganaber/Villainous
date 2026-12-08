@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Sequence, TypeVar
 
 from engine.choices import ChoiceError, Chooser, FirstChoice
+from engine.constants import CONDITION
 from engine.player import Player
 from engine.turn_state import TurnState
 
@@ -107,12 +108,14 @@ class GameState:
         elif self.turn_stage is TurnState.START_OF_TURN:
             self.check_winner()
             # Actions are once-per-turn; clear last turn's usage.
-            for location in self.get_current_player().board.locations:
+            player = self.get_current_player()
+            player.has_moved = False
+            for location in player.board.locations:
                 for action in location.top_actions + location.bottom_actions:
                     action.reset()
             # Start-of-turn abilities (e.g. Sheriff of Nottingham) fire here.
             from engine.effects.common import fire_start_of_turn
-            fire_start_of_turn(self.get_current_player(), self)
+            fire_start_of_turn(player, self)
 
     # ===== Interrupts =====
     def pause(self, stage: TurnState = TurnState.PAUSED) -> None:
@@ -144,15 +147,17 @@ class GameState:
         """Install the decision-maker (human UI or AI bot)."""
         self.chooser = chooser
 
-    def choose(self, prompt: str, options: Sequence[T]) -> T:
+    def choose(self, prompt: str, options: Sequence[T],
+               disabled: Sequence[T] = ()) -> T:
         """Ask the chooser to pick one of ``options``.
 
-        Effects call this instead of deciding themselves. Raises if there is
-        nothing to choose from.
+        Effects call this instead of deciding themselves. ``disabled`` options
+        are shown to the player but cannot be picked. Raises if there is nothing
+        to choose from.
         """
         if not options:
             raise ChoiceError(f"No options for {prompt!r}")
-        return self.chooser.choose(prompt, options)
+        return self.chooser.choose(prompt, options, disabled)
 
     def choose_many(self, prompt: str, options: Sequence[T],
                     min_count: int = 0, max_count: int | None = None) -> list[T]:
@@ -164,6 +169,19 @@ class GameState:
     def confirm(self, prompt: str) -> bool:
         """Ask a yes/no question (for optional effects)."""
         return bool(self.chooser.choose(prompt, [True, False]))
+
+    # ===== Conditions =====
+    def playable_conditions(self, player: Player) -> list:
+        """Condition cards in ``player``'s hand that may be played right now.
+
+        Conditions are reactions played on an opponent's turn, so they are only
+        offered while it is NOT ``player``'s turn.
+        """
+        if player is self.get_current_player():
+            return []
+        return [card for card in player.hand
+                if getattr(card, "type", "") == CONDITION
+                and card.is_playable(self, player)]
 
     # ===== Event log =====
     def log(self, message: str) -> None:

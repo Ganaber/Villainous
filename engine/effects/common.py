@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, TypeAlias
 
 from engine.cards.card import Card
-from engine.constants import ALLY, CONDITION, FATE, HERO
+from engine.constants import ALLY, CONDITION, EFFECT, FATE, HERO
 from engine.effects.effect import Effect
 
 if TYPE_CHECKING:
@@ -186,19 +186,35 @@ def discard_card(card: Card, player: PlayerRef = None) -> Effect:
                   description=f"Discarded {card.name}.")
 
 
-def discard_cards(cards: list[Card] | None = None, count: int = 1,
-                  player: PlayerRef = None) -> Effect:
-    """Discard cards from hand. If ``cards`` is omitted, the chooser picks them."""
+def discard_cards(cards: list[Card] | None = None, count: int | None = 1,
+                  player: PlayerRef = None, min_count: int | None = None) -> Effect:
+    """Discard cards from hand. If ``cards`` is omitted, the chooser picks them.
+
+    ``count`` is the maximum to discard; ``None`` means "as many as you like".
+    ``min_count`` defaults to ``count`` (exactly ``count`` cards); pass 0 to let
+    the player discard any number from 0 up to ``count``.
+    """
     def do_effect(game_state: "GameState") -> None:
         target = _player(player, game_state)
-        chosen = cards if cards is not None else game_state.choose_many(
-            f"Discard {count} card(s)", list(target.hand), min_count=count, max_count=count)
+        if cards is not None:
+            chosen = cards
+        else:
+            ceiling = len(target.hand) if count is None else count
+            floor = ceiling if min_count is None else min_count
+            chosen = game_state.choose_many(
+                f"Discard up to {ceiling} card(s)", list(target.hand),
+                min_count=floor, max_count=ceiling)
         for card in chosen:
             if card not in target.hand:
                 raise ValueError(f"{card.name} was not in {target.username}'s hand")
             discard_card(card, player).execute(game_state)
 
-    label = f"Discard {len(cards)} card(s)" if cards is not None else f"Discard {count} card(s)"
+    if cards is not None:
+        label = f"Discard {len(cards)} card(s)"
+    elif count is None:
+        label = "Discard any number of cards"
+    else:
+        label = f"Discard {count} card(s)"
     return Effect(name=label, function=do_effect)
 
 
@@ -245,7 +261,11 @@ def add_card_to_deck(card: Card, top: bool = True, player: PlayerRef = None) -> 
 # ===== Board actions =====
 def play_card(card: Card | None = None, location: LocationRef | None = None,
               top: bool = False, player: PlayerRef = None, free: bool = False) -> Effect:
-    """Pay the cost, move the card from hand to the board, fire ON_PLAY.
+    """Pay the cost, resolve the card, then place it.
+
+    Allies and items go to a location (items attach to a host); heroes go to the
+    top zone. Conditions and effects resolve from hand and are discarded -- they
+    are never placed on the board.
 
     If ``card`` or ``location`` is omitted, the chooser picks it at play time.
     ``free`` skips the power cost (e.g. Cowardice).
@@ -265,7 +285,9 @@ def play_card(card: Card | None = None, location: LocationRef | None = None,
         if not target.power.can_afford(cost):
             raise ValueError(f"{target.username} cannot afford {chosen.name}")
 
-        is_condition = getattr(chosen, "type", "") == CONDITION
+        card_type = getattr(chosen, "type", "")
+        is_condition = card_type == CONDITION
+        is_effect = card_type == EFFECT
         attaches_to = getattr(chosen, "attaches_to", None)
 
         target.remove_card_from_hand(chosen)
@@ -280,15 +302,14 @@ def play_card(card: Card | None = None, location: LocationRef | None = None,
                 raise ValueError(f"No {attaches_to} to attach {chosen.name} to")
             host = game_state.choose(f"Attach {chosen.name} to which {attaches_to}?", hosts)
             host.attached_items.append(chosen)
-        elif not is_condition:
+        elif not (is_condition or is_effect):
             if location is not None:
                 destination = _location(target, location)
-            elif target.current_location() is not None:
-                destination = target.current_location()   # play where you stand
             else:
+                # The player chooses where the card goes (any location).
                 destination = game_state.choose("Choose a location", list(target.board.locations))
             # Heroes always sit in the top zone; other cards follow the caller's choice.
-            destination.add(chosen, top or getattr(chosen, "type", "") == HERO)
+            destination.add(chosen, top or card_type == HERO)
 
         # The card's own effects resolve for its owner, even on an opponent's turn.
         previous = game_state.resolving_player
@@ -298,9 +319,9 @@ def play_card(card: Card | None = None, location: LocationRef | None = None,
         finally:
             game_state.resolving_player = previous
 
-        if is_condition:
-            _deck_for(target, chosen).discard(chosen)   # conditions resolve then discard
-        elif getattr(chosen, "type", "") == HERO:
+        if is_condition or is_effect:
+            _deck_for(target, chosen).discard(chosen)   # resolve from hand, then discard
+        elif card_type == HERO:
             _fire_hero_played(destination, game_state)
 
     return Effect(name="Play a card", function=do_effect)
@@ -327,7 +348,12 @@ def move_card(card: Card | None = None, new_location: LocationRef | None = None,
     """
     def do_effect(game_state: "GameState") -> None:
         target = _player(player, game_state)
-        movable = [c for loc in target.board.locations for c in loc.get_cards()]
+        # Items attached to a host move with it and cannot be moved on their own.
+        attached = {item for loc in target.board.locations
+                    for host in loc.get_cards()
+                    for item in getattr(host, "attached_items", [])}
+        movable = [c for loc in target.board.locations for c in loc.get_cards()
+                   if c not in attached]
         chosen = card or game_state.choose("Choose a card to move", movable)
         source = _find_location(target, chosen)
         if source is None:
@@ -697,17 +723,44 @@ def vanquish(hero: Card | None = None, allies: list[Card] | None = None,
 def fate(player: PlayerRef = None) -> Effect:
     """Fate a player: reveal 2 fate cards, play one, discard the other.
 
-    The fating player chooses which card to play and where it goes: a hero is
-    placed at a chosen location (respecting ``cannot_enter``), an item attaches
-    to a chosen host, and an effect card simply resolves.
+    With no explicit target, the current player fates an opponent. The fating
+    player chooses which card to play and where it goes: a hero is placed at a
+    chosen location (respecting ``cannot_enter``), an item attaches to a chosen
+    host, and an effect card simply resolves.
     """
     def do_effect(game_state: "GameState") -> None:
-        target = _player(player, game_state)
+        if player is None:
+            current = game_state.get_current_player()
+            opponents = [p for p in game_state.players if p is not current]
+            target = (opponents[0] if len(opponents) == 1
+                      else game_state.choose("Fate which player?", opponents))
+        else:
+            target = _player(player, game_state)
         revealed = target.fate_deck.draw(2)
         if not revealed:
             return
 
-        chosen = game_state.choose("Choose a fate card to play", revealed)
+        def playable(card) -> bool:
+            """A fate card can only be played if it has something to resolve on."""
+            if not card.is_playable(game_state, target):
+                return False
+            attaches_to = getattr(card, "attaches_to", None)
+            if attaches_to:
+                return any(getattr(c, "type", "") == attaches_to
+                           for loc in target.board.locations for c in loc.get_cards())
+            if getattr(card, "type", "") == HERO:
+                return any(loc.name not in getattr(card, "cannot_enter", [])
+                           for loc in target.board.locations)
+            return True
+
+        # Show every revealed card, but only let the player pick a playable one.
+        disabled = [c for c in revealed if not playable(c)]
+        if len(disabled) == len(revealed):
+            for card in revealed:
+                target.fate_deck.discard(card)
+            return
+
+        chosen = game_state.choose("Choose a fate card to play", revealed, disabled)
         for other in revealed:
             if other is not chosen:
                 target.fate_deck.discard(other)

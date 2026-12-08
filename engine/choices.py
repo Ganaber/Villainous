@@ -25,8 +25,9 @@ class ChoiceError(Exception):
 class Chooser(Protocol):
     """Answers choices. Implement this for a human UI or an AI bot."""
 
-    def choose(self, prompt: str, options: Sequence[T]) -> T:
-        """Return one of ``options``. Must return an element of ``options``."""
+    def choose(self, prompt: str, options: Sequence[T],
+               disabled: Sequence[T] = ()) -> T:
+        """Return one of ``options``. ``disabled`` options are shown but not pickable."""
         ...
 
     def choose_many(self, prompt: str, options: Sequence[T],
@@ -38,10 +39,12 @@ class Chooser(Protocol):
 class FirstChoice:
     """Deterministic: always takes the first option(s). Good for tests and replays."""
 
-    def choose(self, prompt: str, options: Sequence[T]) -> T:
-        if not options:
+    def choose(self, prompt: str, options: Sequence[T],
+               disabled: Sequence[T] = ()) -> T:
+        available = [option for option in options if option not in disabled]
+        if not available:
             raise ChoiceError(f"No options for {prompt!r}")
-        return options[0]
+        return available[0]
 
     def choose_many(self, prompt: str, options: Sequence[T],
                     min_count: int = 0, max_count: int | None = None) -> list[T]:
@@ -57,10 +60,12 @@ class RandomChoice:
     def __init__(self, seed: int | None = None) -> None:
         self._random = random.Random(seed)
 
-    def choose(self, prompt: str, options: Sequence[T]) -> T:
-        if not options:
+    def choose(self, prompt: str, options: Sequence[T],
+               disabled: Sequence[T] = ()) -> T:
+        available = [option for option in options if option not in disabled]
+        if not available:
             raise ChoiceError(f"No options for {prompt!r}")
-        return self._random.choice(list(options))
+        return self._random.choice(available)
 
     def choose_many(self, prompt: str, options: Sequence[T],
                     min_count: int = 0, max_count: int | None = None) -> list[T]:
@@ -77,11 +82,12 @@ class ScriptedChoice:
     def __init__(self, answers: list) -> None:
         self._answers = list(answers)
 
-    def choose(self, prompt: str, options: Sequence[T]) -> T:
+    def choose(self, prompt: str, options: Sequence[T],
+               disabled: Sequence[T] = ()) -> T:
         if not self._answers:
             raise ChoiceError(f"Ran out of scripted answers for {prompt!r}")
         answer = self._answers.pop(0)
-        if answer not in options:
+        if answer not in options or answer in disabled:
             raise ChoiceError(f"Scripted answer {answer!r} is not valid for {prompt!r}")
         return answer
 

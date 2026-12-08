@@ -193,8 +193,38 @@ class Renderer:
             destination = self.p.Rect(x + index * step, y, width, height)
             key = assets.face_key(card["name"], card["type"])
             surf.blit(self.image(key, (width, height)), destination)
+            self._draw_card_badges(surf, destination, card)
             if card["id"] in highlight:
                 self.p.draw.rect(surf, ACCENT, destination.inflate(6, 6), width=3, border_radius=4)
+
+    def _draw_card_badges(self, surf, destination, card: dict) -> None:
+        """Overlay attached-item thumbnails and the effective strength.
+
+        The card art is small, so strength is drawn as a badge and any items
+        attached to the card appear as mini thumbnails along its bottom edge.
+        """
+        items = card.get("attached_items") or []
+        if items:
+            item_w = max(8, round(destination.width * 0.42))
+            item_h = max(10, round(item_w / CARD_ASPECT))
+            step = max(4, round(item_w * 0.55))
+            x = destination.x + 2
+            y = destination.bottom - item_h - 2
+            for item in items:
+                key = assets.face_key(item["name"], item["type"])
+                thumb = self.p.Rect(x, y, item_w, item_h)
+                surf.blit(self.image(key, (item_w, item_h)), thumb)
+                self.p.draw.rect(surf, (20, 20, 26), thumb, width=1, border_radius=2)
+                x += step
+
+        strength = card.get("strength")
+        if strength is not None:
+            size = max(14, round(destination.width * 0.34))
+            badge = self.p.Rect(destination.right - size - 2,
+                                destination.bottom - size - 2, size, size)
+            self.p.draw.ellipse(surf, (18, 20, 28), badge)
+            self.p.draw.ellipse(surf, ACCENT, badge, width=2)
+            self.text(surf, str(strength), badge, size=size - 4, colour=ACCENT, min_size=8)
 
     # ---- action icons (painted on the board; we only highlight)
     def draw_action_highlights(self, surf, region: Rect, slots: list[dict],
@@ -255,7 +285,7 @@ class Renderer:
                     if a.get("card_id") and a.get("intent") == "PLAY_CARD"}
         move_targets = {a["location_index"] for a in legal if a.get("intent") == "MOVE"}
         # Only dim un-chosen icons while the player is picking a location action.
-        veil_others = snapshot.get("turn_stage") == "PERFORMING_ACTION" and any(
+        veil_others = snapshot.get("turn_stage") == "ACTIONS" and any(
             a.get("intent") not in ("MOVE", None) for a in legal)
 
         for location in player["locations"]:
