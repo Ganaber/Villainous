@@ -9,10 +9,12 @@ and new AIs are easy to add:
 from __future__ import annotations
 
 from engine.ai.base import AI
+from engine.ai.heuristic import HeuristicAI
 from engine.ai.random_action import RandomActionAI
 
 # key -> AI class. Add new AIs here.
 AI_REGISTRY: dict[str, type[AI]] = {
+    "heuristic": HeuristicAI,
     "random_action": RandomActionAI,
 }
 
