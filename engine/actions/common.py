@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from engine.actions.action import Action
 from engine.cards.card import Card
-from engine.constants import ACTIVATE, DISCARD, FATE, GAIN_POWER, MOVE, PLAY_CARD, VANQUISH
+from engine.constants import ACTIVATE, DISCARD, FATE, GAIN_POWER, MOVE, PLAY_CARD, REMOVE_ITEM, VANQUISH
 from engine.effects.effect import Effect
 import engine.effects.common as effects
 
@@ -36,6 +36,7 @@ def pending(name: str, intent: str) -> Action:
         VANQUISH: lambda: effects.vanquish(),
         MOVE: lambda: effects.move_ally_or_item(),
         DISCARD: lambda: effects.discard_cards(count=None, min_count=0),
+        REMOVE_ITEM: lambda: effects.remove_removable_item(),
     }
     builder = builders.get(intent)
     if builder is None:
@@ -66,6 +67,15 @@ def activate(activated: effects.Effect | Card) -> Action:
         name=f"Activate {activated.name}",
         effect=effects.activate(activated),
         intent=ACTIVATE,
+    )
+
+
+def remove_item() -> Action:
+    """Pay to remove a removable item (Clever Disguise) from a hero."""
+    return Action(
+        name="Remove an Item",
+        effect=effects.remove_removable_item(),
+        intent=REMOVE_ITEM,
     )
 
 

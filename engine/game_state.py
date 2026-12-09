@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence, TypeVar
 
-from engine.choices import ChoiceError, Chooser, FirstChoice
+from engine.choices import ChoiceCancelled, ChoiceError, Chooser, FirstChoice
 from engine.constants import CONDITION
 from engine.player import Player
 from engine.turn_state import TurnState
@@ -33,6 +33,9 @@ class GameState:
         # The player whose card is currently resolving. Differs from the current
         # player for condition cards played on an opponent's turn.
         self.resolving_player: Player | None = None
+        # The player who makes the choices for the resolving card. Usually the
+        # same as resolving_player, but differs for fate (the fater decides).
+        self.deciding_player: Player | None = None
         # The card currently resolving, so effects can reference "this card".
         self.resolving_card: object | None = None
         # The location the resolving card was at (e.g. a defeated hero's location).
@@ -40,9 +43,13 @@ class GameState:
 
     # ===== Setup =====
     def setup(self, starting_power: int = 0) -> None:
-        """Shuffle decks and deal opening hands for every player."""
-        for player in self.players:
-            player.setup(starting_power)
+        """Shuffle decks and deal opening hands for every player.
+
+        The first player starts with ``starting_power``; every later player gets
+        one extra Power to offset going later in the turn order.
+        """
+        for index, player in enumerate(self.players):
+            player.setup(starting_power + (1 if index > 0 else 0))
         self.current_player_index = 0
         self.turn_num = 1
         self.winner = None
@@ -110,6 +117,7 @@ class GameState:
             # Actions are once-per-turn; clear last turn's usage.
             player = self.get_current_player()
             player.has_moved = False
+            player.condition_played = False
             for location in player.board.locations:
                 for action in location.top_actions + location.bottom_actions:
                     action.reset()
@@ -134,22 +142,41 @@ class GameState:
 
     # ===== Winning =====
     def check_winner(self) -> int | None:
-        """Set and return the winning player's index, or None if nobody has won."""
-        for index, player in enumerate(self.players):
-            if player.villain.win_condition(self):
-                self.winner = index
-                self.log(f"{player.username} ({player.villain.name}) wins!")
-                return index
+        """Set and return the winning player's index, or None if nobody has won.
+
+        Only the current player is checked: a villain wins at the start of their
+        own turn, so an opponent cannot win during someone else's turn.
+        """
+        index = self.current_player_index
+        player = self.players[index]
+        if player.villain.win_condition(self, player):
+            self.winner = index
+            self.log(f"{player.username} ({player.villain.name}) wins!")
+            return index
         return None
 
     # ===== Choices =====
     def set_chooser(self, chooser: Chooser) -> None:
-        """Install the decision-maker (human UI or AI bot)."""
+        """Install the default decision-maker (human UI or AI bot)."""
         self.chooser = chooser
+
+    def set_controller(self, player: Player, controller: Chooser) -> None:
+        """Give one player their own decision-maker (e.g. an AI opponent)."""
+        player.controller = controller
+
+    def _chooser_for(self, player: Player | None) -> Chooser:
+        """The chooser that decides for ``player`` (their controller, else default)."""
+        if player is not None and getattr(player, "controller", None) is not None:
+            return player.controller
+        return self.chooser
+
+    def _decider(self) -> Player | None:
+        """The player who makes the current choice (deciding_player, else resolving)."""
+        return self.deciding_player or self.resolving_player
 
     def choose(self, prompt: str, options: Sequence[T],
                disabled: Sequence[T] = ()) -> T:
-        """Ask the chooser to pick one of ``options``.
+        """Ask the deciding player's chooser to pick one of ``options``.
 
         Effects call this instead of deciding themselves. ``disabled`` options
         are shown to the player but cannot be picked. Raises if there is nothing
@@ -157,31 +184,76 @@ class GameState:
         """
         if not options:
             raise ChoiceError(f"No options for {prompt!r}")
-        return self.chooser.choose(prompt, options, disabled)
+        return self._chooser_for(self._decider()).choose(prompt, options, disabled)
 
     def choose_many(self, prompt: str, options: Sequence[T],
                     min_count: int = 0, max_count: int | None = None) -> list[T]:
-        """Ask the chooser to pick a subset of ``options``."""
+        """Ask the deciding player's chooser to pick a subset of ``options``."""
         if len(options) < min_count:
             raise ChoiceError(f"Not enough options for {prompt!r}")
-        return self.chooser.choose_many(prompt, options, min_count, max_count)
+        return self._chooser_for(self._decider()).choose_many(
+            prompt, options, min_count, max_count)
 
     def confirm(self, prompt: str) -> bool:
         """Ask a yes/no question (for optional effects)."""
-        return bool(self.chooser.choose(prompt, [True, False]))
+        return bool(self._chooser_for(self._decider()).choose(prompt, [True, False]))
+
+    def notify(self, message: str) -> None:
+        """Log a message and show it to the deciding player (a popup in the UI)."""
+        self.log(message)
+        chooser = self._chooser_for(self._decider())
+        notify = getattr(chooser, "notify", None)
+        if notify is not None:
+            notify(message)
 
     # ===== Conditions =====
     def playable_conditions(self, player: Player) -> list:
         """Condition cards in ``player``'s hand that may be played right now.
 
         Conditions are reactions played on an opponent's turn, so they are only
-        offered while it is NOT ``player``'s turn.
+        offered while it is NOT ``player``'s turn, and only one may be played per
+        opponent turn.
         """
-        if player is self.get_current_player():
+        if player is self.get_current_player() or player.condition_played:
             return []
         return [card for card in player.hand
                 if getattr(card, "type", "") == CONDITION
                 and card.is_playable(self, player)]
+
+    def offer_conditions(self, at_end: bool = False) -> str | None:
+        """Let opponents play a condition card (they react on someone else's turn).
+
+        Each non-active player is asked (via their own chooser) whether to play a
+        condition; only one per opponent turn. ``playable_conditions`` re-checks
+        the trigger, so an invalid condition is not offered. Returns a status
+        message if a condition was played, else None.
+        """
+        from engine.effects import common as effects
+
+        current = self.get_current_player()
+        when = "end of the turn" if at_end else "now"
+        for player in self.players:
+            if player is current:
+                continue
+            options = self.playable_conditions(player)
+            if not options:
+                continue
+            chooser = self._chooser_for(player)
+            try:
+                choice = chooser.choose(f"{player.username}: play a condition ({when})?",
+                                        options + [None])
+            except ChoiceCancelled:
+                continue
+            if choice is None:
+                continue
+            try:
+                effects.play_card(card=choice, player=player).execute(self)
+                player.condition_played = True
+                self.log(f"{player.username} played {choice.name}.")
+                return f"{player.username} played {choice.name}."
+            except Exception as exc:  # keep the game alive on a bad play
+                return f"Error: {exc}"
+        return None
 
     # ===== Event log =====
     def log(self, message: str) -> None:

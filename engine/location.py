@@ -54,11 +54,14 @@ class Location():
         return any(getattr(card, "type", "") == HERO for card in self.top_cards)
 
     # Actions the mover may actually use here. Sir Hiss (unlock_actions) reopens
-    # the covered top actions while it is present.
+    # the covered top actions while it is present, but only one of them may be
+    # used per turn.
     def available_actions(self) -> list[Action]:
         if not self.is_covered():
             return self.top_actions + self.bottom_actions
         if any(getattr(card, "unlock_actions", False) for card in self.bottom_cards):
+            if any(action.used_this_turn for action in self.top_actions):
+                return list(self.bottom_actions)
             return self.top_actions + self.bottom_actions
         return list(self.bottom_actions)
 

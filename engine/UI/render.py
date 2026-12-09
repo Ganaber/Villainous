@@ -40,6 +40,7 @@ INK = (240, 240, 248)
 DIM_INK = (150, 154, 168)
 GREEN = (94, 200, 140)
 MOVE_ACCENT = (120, 190, 255)
+POWER_ACCENT = (120, 190, 255)
 SHADE = (6, 7, 12, 92)
 
 _pygame = None
@@ -225,6 +226,16 @@ class Renderer:
             self.p.draw.ellipse(surf, (18, 20, 28), badge)
             self.p.draw.ellipse(surf, ACCENT, badge, width=2)
             self.text(surf, str(strength), badge, size=size - 4, colour=ACCENT, min_size=8)
+
+        # Stored Power (Steal from the Rich): a blue badge, top-left, so it is
+        # never confused with the gold strength badge at the bottom-right.
+        stored = card.get("stored_power") or 0
+        if stored:
+            size = max(14, round(destination.width * 0.34))
+            badge = self.p.Rect(destination.x + 2, destination.y + 2, size, size)
+            self.p.draw.ellipse(surf, (18, 20, 28), badge)
+            self.p.draw.ellipse(surf, POWER_ACCENT, badge, width=2)
+            self.text(surf, str(stored), badge, size=size - 4, colour=POWER_ACCENT, min_size=8)
 
     # ---- action icons (painted on the board; we only highlight)
     def draw_action_highlights(self, surf, region: Rect, slots: list[dict],

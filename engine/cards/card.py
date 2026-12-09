@@ -31,7 +31,9 @@ class Card(GameObject):
                  aura_target: str | None = None,
                  unlock_actions: bool = False,
                  cannot_enter: list[str] | None = None,
-                 immune_to: list[str] | None = None) -> None:
+                 immune_to: list[str] | None = None,
+                 removable_cost: int | None = None,
+                 power_gain_reduction: int = 0) -> None:
         super().__init__(front_image_path, back_image_path)
         self.name: str = name
         self.cost: int = cost
@@ -53,6 +55,11 @@ class Card(GameObject):
         self.immune_to: list[str] = list(immune_to or [])        # card names that cannot defeat this card
         self.stored_power: int = 0                      # power attached to a hero (Steal from the Rich)
         self.attached_items: list[Card] = []
+        self.moved_this_turn: bool = False              # a card may move itself once per turn
+        # Power the owner may pay to remove this card from its host (Clever Disguise).
+        self.removable_cost: int | None = removable_cost
+        # Reduces every Power gain by this much while on the board (Robin Hood).
+        self.power_gain_reduction: int = power_gain_reduction
 
     # Whether this card may be played right now by ``owner``. Defaults to always playable.
     def is_playable(self, game_state: "GameState", owner: "Player") -> bool:

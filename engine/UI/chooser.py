@@ -16,7 +16,7 @@ from typing import Callable, Sequence
 
 import pygame
 
-from engine.choices import ChoiceError
+from engine.choices import ChoiceCancelled, ChoiceError
 from engine.UI import assets
 
 PANEL_BG = (18, 20, 28, 240)
@@ -40,8 +40,14 @@ def _label(option) -> str:
         return "Yes" if option else "No"
     name = getattr(option, "name", None)
     if name:
-        cost = getattr(option, "cost", None)
-        return f"{name} ({cost})" if cost is not None else str(name)
+        cost = getattr(option, "effective_cost", None)
+        if cost is None:
+            cost = getattr(option, "cost", None)
+        label = f"{name} ({cost})" if cost is not None else str(name)
+        location = getattr(option, "display_location", None)
+        if location:
+            label += f" ({location})"
+        return label
     return str(option)
 
 
@@ -84,6 +90,17 @@ class InteractiveChooser:
     def confirm(self, prompt: str) -> bool:
         return bool(self._run(prompt, [True, False], multi=False))
 
+    def notify(self, message: str) -> None:
+        """Show a message and wait for the player to dismiss it (any key)."""
+        while True:
+            self._draw_notice(message)
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.quit = True
+                    return
+                if event.type == pygame.KEYDOWN:
+                    return
+
     # ---- input loop
     def _run(self, prompt: str, options: list, multi: bool,
              min_count: int = 0, max_count: int | None = None,
@@ -110,10 +127,9 @@ class InteractiveChooser:
                 if event.type != pygame.KEYDOWN:
                     continue
                 if event.key == pygame.K_ESCAPE:
-                    if multi and min_count == 0:
-                        return []
-                    if not multi:
-                        continue
+                    # ESC always cancels the action. To pick nothing from an
+                    # optional multi-select, press ENTER with nothing selected.
+                    raise ChoiceCancelled(f"Cancelled {prompt!r}")
                 elif pygame.K_1 <= event.key <= pygame.K_9:
                     index = event.key - pygame.K_1
                     if index >= len(options) or index in blocked:
@@ -203,6 +219,32 @@ class InteractiveChooser:
             else:
                 colour = DIM
             self.screen.blit(self.font.render(line, True, colour), (x + 20, text_y))
+            text_y += line_h
+
+        pygame.display.flip()
+
+    def _draw_notice(self, message: str) -> None:
+        """A centered popup with a message and a dismiss hint."""
+        frame = self.redraw()
+        self.screen.blit(frame, (0, 0))
+
+        width, height = self.screen.get_size()
+        lines = [message, "", "Press any key to continue"]
+        line_h = 26
+        panel_w = max(self.font.size(line)[0] for line in lines) + 48
+        panel_h = line_h * len(lines) + 32
+        x = (width - panel_w) // 2
+        y = (height - panel_h) // 2
+
+        panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
+        panel.fill(PANEL_BG)
+        pygame.draw.rect(panel, BORDER, panel.get_rect(), 2)
+        self.screen.blit(panel, (x, y))
+
+        text_y = y + 16
+        for i, line in enumerate(lines):
+            colour = INK if i == 0 else DIM
+            self.screen.blit(self.font.render(line, True, colour), (x + 24, text_y))
             text_y += line_h
 
         pygame.display.flip()

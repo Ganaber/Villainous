@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from engine.choices import ChoiceCancelled
 from engine.effects.effect import Effect
 
 if TYPE_CHECKING:
@@ -21,9 +22,17 @@ class Action:
         self.intent: str = intent
         self.used_this_turn: bool = False
 
-    def do_action(self, game_state: "GameState") -> None:
-        self.effect.execute(game_state)
+    def do_action(self, game_state: "GameState") -> bool:
+        """Run the action. Returns False if the player cancelled it.
+
+        A cancelled action is NOT marked used, so it stays available this turn.
+        """
+        try:
+            self.effect.execute(game_state)
+        except ChoiceCancelled:
+            return False
         self.used_this_turn = True
+        return True
 
     def reset(self) -> None:
         """Clear the once-per-turn flag (called at the start of a turn)."""

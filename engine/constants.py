@@ -102,6 +102,7 @@ GAIN_POWER: Final[str] = "GAIN_POWER"
 VANQUISH: Final[str] = "VANQUISH"
 DISCARD: Final[str] = "DISCARD"
 ACTIVATE: Final[str] = "ACTIVATE"
+REMOVE_ITEM: Final[str] = "REMOVE_ITEM"
 
 # ===== END OF ACTION INTENTS =====
 

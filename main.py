@@ -7,7 +7,6 @@ the snapshot bridge every frame, and drives the turn with the keyboard.
 
 Start menu
     1-3     pick a mode (Human vs Human, Human vs AI, AI vs AI)
-            only Human vs Human is implemented; the AI modes are placeholders
 
 Controls
     SPACE   advance the turn stage (start -> move -> actions -> draw -> end)
@@ -16,12 +15,14 @@ Controls
     ESC     quit
 
 Sub-choices (which card, which location) are resolved by the installed Chooser.
-This uses InteractiveChooser, so the player answers prompts with the keyboard.
+Human players use InteractiveChooser; AI players use an AI from engine.ai.
 """
 from __future__ import annotations
 
 import pygame
 
+from engine.ai.registry import make_ai
+from engine.choices import ChoiceCancelled
 from engine.game_state import GameState
 from engine.player import Player
 from engine.turn_state import TurnState
@@ -34,7 +35,7 @@ from engine.villains.prince_john.prince_john import PrinceJohn
 WINDOW_SIZE = (1280, 800)
 BACKGROUND_COLOR = (10, 11, 16)
 
-# Game modes offered on the start menu. Only Human vs Human is implemented.
+# Game modes offered on the start menu.
 MODE_HUMAN_VS_HUMAN = "human_vs_human"
 MODE_HUMAN_VS_AI = "human_vs_ai"
 MODE_AI_VS_AI = "ai_vs_ai"
@@ -72,45 +73,28 @@ def perform_action(game: GameState, action: dict) -> None:
         game.advance_turn_stage()  # MOVING -> ACTIONS, no extra keypress needed
         return
 
+    if action["id"].startswith("global:"):
+        effects.remove_removable_item(player).execute(game)
+        game.log(f"{player.username} removed an item.")
+        return
+
     location = player.board.location_at(action["location_index"])
-    for board_action in location.available_actions():
-        if board_action.name == action["label"]:
-            board_action.do_action(game)
+    available = location.available_actions()
+    index = action.get("action_index")
+    if index is not None and 0 <= index < len(available):
+        board_action = available[index]
+        if board_action.do_action(game):
             game.log(f"{player.username} used {board_action.name}.")
-            return
+        return
 
 
-def offer_conditions(game: GameState, chooser) -> str | None:
-    """Let opponents play a condition card (they react on someone else's turn).
-
-    Conditions are not board actions, so they are offered here instead: after
-    every action and turn change, each non-active player may play one. Returns a
-    status message if a condition was played, else None.
-    """
-    current = game.get_current_player()
-    for player in game.players:
-        if player is current:
-            continue
-        options = game.playable_conditions(player)
-        if not options:
-            continue
-        choice = chooser.choose(f"{player.username}: play a condition?", options + [None])
-        if choice is None:
-            continue
-        try:
-            effects.play_card(card=choice, player=player).execute(game)
-            game.log(f"{player.username} played {choice.name}.")
-            return f"{player.username} played {choice.name}."
-        except Exception as exc:  # keep the window alive on a bad play
-            return f"Error: {exc}"
-    return None
+def offer_conditions(game: GameState, chooser, at_end: bool = False) -> str | None:
+    """Backwards-compatible wrapper around ``GameState.offer_conditions``."""
+    return game.offer_conditions(at_end=at_end)
 
 
 def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
-    """Start menu. Returns the chosen mode, or None to quit.
-
-    Only Human vs Human is implemented; the AI modes show a notice and stay put.
-    """
+    """Start menu. Returns the chosen mode, or None to quit."""
     title_font = pygame.font.SysFont("consolas", 56, bold=True)
     option_font = pygame.font.SysFont("consolas", 28)
     small_font = pygame.font.SysFont("consolas", 18)
@@ -142,10 +126,7 @@ def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
                 if event.key == pygame.K_ESCAPE:
                     return None
                 if pygame.K_1 <= event.key <= pygame.K_3:
-                    mode = MENU_OPTIONS[event.key - pygame.K_1][1]
-                    if mode == MODE_HUMAN_VS_HUMAN:
-                        return mode
-                    notice = "AI opponents are not implemented yet."
+                    return MENU_OPTIONS[event.key - pygame.K_1][1]
         clock.tick(30)
 
 
@@ -160,24 +141,50 @@ def main() -> None:
         pygame.quit()
         return
 
-    run_game(screen, clock)
+    run_game(screen, clock, mode)
     pygame.quit()
 
 
-def run_game(screen: pygame.Surface, clock: pygame.time.Clock) -> None:
-    renderer = Renderer(load_layout())
+def start_game(mode: str, chooser) -> GameState:
+    """Build a fresh game for ``mode`` and assign the AI controllers it needs.
+
+    Used both for the initial game and for restarts, so pressing R replays the
+    same mode (e.g. AI vs AI stays AI vs AI).
+    """
     game = new_game()
+    game.set_chooser(chooser)
+
+    # Assign AI controllers per mode (player 1 is index 0, player 2 is index 1).
+    ai_players = {
+        MODE_HUMAN_VS_HUMAN: set(),
+        MODE_HUMAN_VS_AI: {1},
+        MODE_AI_VS_AI: {0, 1},
+    }[mode]
+    for index in ai_players:
+        game.set_controller(game.players[index], make_ai("random_action"))
+    return game
+
+
+def run_game(screen: pygame.Surface, clock: pygame.time.Clock, mode: str) -> None:
+    renderer = Renderer(load_layout())
 
     def render_now() -> pygame.Surface:
         snapshot = build_snapshot(game)
         return scaled(renderer.render({"snapshot": snapshot}), screen.get_size())
 
     chooser = InteractiveChooser(screen, render_now)
-    game.set_chooser(chooser)
+    game = start_game(mode, chooser)
 
     status = "SPACE to advance the turn."
+    confirm_end = False  # SPACE must be pressed twice to end the turn
     running = True
     while running:
+        # If it's an AI's turn, let it play the whole turn, then continue.
+        if game.players[game.current_player_index].controller is not None and not game.is_over():
+            game.players[game.current_player_index].controller.take_turn(game)
+            status = f"{game.get_current_player().username}'s turn."
+            continue
+
         snapshot = build_snapshot(game)
         legal = snapshot["legal_actions"]
 
@@ -188,8 +195,8 @@ def run_game(screen: pygame.Surface, clock: pygame.time.Clock) -> None:
                 if event.key == pygame.K_ESCAPE:
                     running = False
                 elif event.key == pygame.K_r:
-                    game = new_game()
-                    game.set_chooser(chooser)
+                    game = start_game(mode, chooser)
+                    confirm_end = False
                     status = "New game."
                 elif event.key == pygame.K_SPACE:
                     if game.is_over():
@@ -198,25 +205,36 @@ def run_game(screen: pygame.Surface, clock: pygame.time.Clock) -> None:
                           and not game.get_current_player().has_moved):
                         status = "You must move first - pick a location (1-9)."
                     elif game.turn_stage is TurnState.ACTIONS:
-                        # End the turn: draw, then pass to the next player.
-                        # DRAWING_CARDS/END_OF_TURN stay in the machine for
-                        # opponent conditions, but need no keypress here.
-                        for _ in range(4):
-                            if game.turn_stage is TurnState.START_OF_TURN or game.is_over():
-                                break
-                            game.advance_turn_stage()
-                        status = f"{game.get_current_player().username}'s turn."
-                        status = offer_conditions(game, chooser) or status
+                        if not confirm_end:
+                            confirm_end = True
+                            status = "Press SPACE again to end your turn."
+                        else:
+                            # End the turn: draw, then pass to the next player.
+                            # DRAWING_CARDS/END_OF_TURN stay in the machine for
+                            # opponent conditions, but need no keypress here.
+                            confirm_end = False
+                            # End of this turn: opponents may react (trigger still valid).
+                            status = offer_conditions(game, chooser, at_end=True) or status
+                            for _ in range(4):
+                                if game.turn_stage is TurnState.START_OF_TURN or game.is_over():
+                                    break
+                                game.advance_turn_stage()
+                            status = f"{game.get_current_player().username}'s turn."
+                            # Start of the new turn: opponents may react.
+                            status = offer_conditions(game, chooser) or status
                     else:
                         stage = game.advance_turn_stage()
                         status = f"Stage: {stage.name}"
                 elif pygame.K_1 <= event.key <= pygame.K_9:
                     index = event.key - pygame.K_1
                     if index < len(legal):
+                        confirm_end = False  # taking an action cancels a pending end
                         try:
                             perform_action(game, legal[index])
                             status = f"Did: {legal[index]['label']}"
                             status = offer_conditions(game, chooser) or status
+                        except ChoiceCancelled:
+                            status = "Cancelled - the action is still available."
                         except Exception as exc:  # keep the window alive on a bad action
                             status = f"Error: {exc}"
                         break  # the chooser consumed events; restart the loop

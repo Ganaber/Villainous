@@ -27,6 +27,8 @@ class Player:
         self.hand: list[Card] = []
         self.mover_location: int = -1  # starts off the board (portrait)
         self.has_moved: bool = False  # the mover may move only once per turn
+        self.condition_played: bool = False  # one condition per opponent turn
+        self.controller = None  # per-player chooser (an AI); None = use the default
 
     # Shuffle both decks, take starting power, draw opening hand. Call once at start of game
     def setup(self, starting_power: int = 0) -> None:
@@ -36,6 +38,7 @@ class Player:
         self.hand.clear()
         self.mover_location = -1
         self.has_moved = False
+        self.condition_played = False
         self.refill_hand()
 
     def gain_power(self, amount: int) -> int:

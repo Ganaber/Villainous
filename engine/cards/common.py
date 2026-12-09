@@ -65,6 +65,38 @@ def requires_hero_on_board() -> PlayCondition:
     return predicate
 
 
+def hero_outside_jail() -> PlayCondition:
+    """Playable only while a hero is on the board somewhere other than the Jail.
+
+    Used by Imprison, which moves a hero to the Jail.
+    """
+    def predicate(game_state: "GameState", owner: "Player") -> bool:
+        jail = const.wtia_prince_john.THE_JAIL
+        return any(card.type == const.HERO and location.name != jail
+                   for location in owner.board.locations
+                   for card in location.top_cards)
+    return predicate
+
+
+def can_vanquish() -> PlayCondition:
+    """Playable only while the owner could actually defeat a hero on the board.
+
+    Used by Set a Trap, which moves an ally (anywhere) and then vanquishes, so
+    allies anywhere on the board count toward the total.
+    """
+    def predicate(game_state: "GameState", owner: "Player") -> bool:
+        from engine.effects.common import _can_vanquish
+        return _can_vanquish(owner, movable=True)
+    return predicate
+
+
+def all_of(*conditions: PlayCondition) -> PlayCondition:
+    """Playable only when every given condition holds."""
+    def predicate(game_state: "GameState", owner: "Player") -> bool:
+        return all(condition(game_state, owner) for condition in conditions)
+    return predicate
+
+
 def prince_john_can_pay_cost(cost: int) -> PlayCondition:
     """Affordable and not blocked by King Richard."""
     def predicate(game_state: "GameState", owner: "Player") -> bool:

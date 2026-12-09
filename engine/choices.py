@@ -21,6 +21,14 @@ class ChoiceError(Exception):
     """Raised when a choice cannot be made (no options, or no chooser set)."""
 
 
+class ChoiceCancelled(ChoiceError):
+    """Raised when the player cancels a choice (e.g. presses Escape).
+
+    Effects that have not yet changed the game state can let this propagate so
+    the action stays available for the rest of the turn.
+    """
+
+
 @runtime_checkable
 class Chooser(Protocol):
     """Answers choices. Implement this for a human UI or an AI bot."""
@@ -35,6 +43,10 @@ class Chooser(Protocol):
         """Return a subset of ``options`` (for vanquish, discard, etc.)."""
         ...
 
+    def notify(self, message: str) -> None:
+        """Show a message to the player. No decision is needed."""
+        ...
+
 
 class FirstChoice:
     """Deterministic: always takes the first option(s). Good for tests and replays."""
@@ -45,6 +57,9 @@ class FirstChoice:
         if not available:
             raise ChoiceError(f"No options for {prompt!r}")
         return available[0]
+
+    def notify(self, message: str) -> None:
+        pass
 
     def choose_many(self, prompt: str, options: Sequence[T],
                     min_count: int = 0, max_count: int | None = None) -> list[T]:
@@ -75,6 +90,9 @@ class RandomChoice:
         count = self._random.randint(min_count, limit)
         return self._random.sample(list(options), count)
 
+    def notify(self, message: str) -> None:
+        pass
+
 
 class ScriptedChoice:
     """Returns pre-set answers in order. For tests and replays."""
@@ -100,3 +118,6 @@ class ScriptedChoice:
         if any(item not in options for item in chosen):
             raise ChoiceError(f"Scripted answer {answer!r} is not valid for {prompt!r}")
         return chosen
+
+    def notify(self, message: str) -> None:
+        pass

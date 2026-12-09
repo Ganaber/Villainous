@@ -6,7 +6,7 @@ are 1-based); location indices stay 0-based.
 """
 from __future__ import annotations
 
-from engine.effects.common import _strength
+from engine.effects.common import _strength, removable_items
 from engine.turn_state import TurnState
 
 
@@ -22,6 +22,7 @@ def _card(card, player=None) -> dict:
         "type": card.type,
         "deck_type": card.deck_type,
         "strength": strength,
+        "stored_power": getattr(card, "stored_power", 0),
         "attached_items": [_card(item, player) for item in card.attached_items],
     }
 
@@ -75,14 +76,24 @@ def _legal_actions(game_state) -> list[dict]:
         location = player.current_location()
         if location is not None:
             index = player.board.index_of(location)
-            for action in location.available_actions():
+            for i, action in enumerate(location.available_actions()):
                 if action.used_this_turn:
                     continue
                 actions.append({
-                    "id": f"act:{index}:{action.name}", "intent": action.intent,
-                    "label": action.name, "location_index": index, "card_id": None,
-                    "target_card_id": None, "target_player_index": None, "zone": None,
+                    "id": f"act:{index}:{i}", "intent": action.intent,
+                    "label": action.name, "location_index": index, "action_index": i,
+                    "card_id": None, "target_card_id": None,
+                    "target_player_index": None, "zone": None,
                 })
+        # Global action: pay to remove a removable item (Clever Disguise).
+        if any(player.power.can_afford(getattr(item, "removable_cost", 0))
+               for item in removable_items(player)):
+            actions.append({
+                "id": "global:remove_item", "intent": "REMOVE_ITEM",
+                "label": "Remove an Item", "location_index": player.mover_location,
+                "card_id": None, "target_card_id": None,
+                "target_player_index": None, "zone": None,
+            })
 
     return actions
 

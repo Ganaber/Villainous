@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from engine.board import Board
     from engine.deck import Deck
     from engine.game_state import GameState
+    from engine.player import Player
 
 
 class Villain(ABC):
@@ -22,8 +23,12 @@ class Villain(ABC):
         self.extras: dict[VillainExtras, Any] = dict(extras or {})
 
     @abstractmethod
-    def win_condition(self, game_state: "GameState") -> bool:
-        """True when this villain has won."""
+    def win_condition(self, game_state: "GameState", player: "Player") -> bool:
+        """True when ``player`` (who plays this villain) has won.
+
+        The player is passed in so two copies of the same villain can be in one
+        game and each is checked independently.
+        """
 
     @abstractmethod
     def get_villain_deck(self) -> "Deck":
