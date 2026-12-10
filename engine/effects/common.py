@@ -10,10 +10,12 @@ the game exists.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Callable, TypeAlias
 
 from engine.cards.card import Card
 from engine.constants import ALLY, CONDITION, EFFECT, FATE, HERO
+from engine.choices import ChoiceContext, ChoicePurpose
 from engine.effects.effect import Effect
 
 if TYPE_CHECKING:
@@ -121,14 +123,8 @@ def _cost_reduction(player: Player) -> int:
     return sum(getattr(card, "cost_reduction", 0) for card in location.get_cards())
 
 
-# Cost increase from cards anywhere on the board (Robin Hood).
-def _cost_increase(player: Player) -> int:
-    return sum(getattr(card, "cost_increase", 0)
-               for location in player.board.locations for card in location.get_cards())
-
-
 def _effective_cost(player: Player, card: Card) -> int:
-    return max(0, card.cost - _cost_reduction(player) + _cost_increase(player))
+    return max(0, card.cost - _cost_reduction(player))
 
 
 # Fire ON_HERO_PLAYED on every card already at the location a hero just landed on.
@@ -245,7 +241,8 @@ def discard_cards(cards: list[Card] | None = None, count: int | None = 1,
             floor = ceiling if min_count is None else min_count
             chosen = game_state.choose_many(
                 f"Discard up to {ceiling} card(s)", list(target.hand),
-                min_count=floor, max_count=ceiling)
+                min_count=floor, max_count=ceiling,
+                context=ChoiceContext(ChoicePurpose.DISCARD_CARDS, player=target))
         for card in chosen:
             if card not in target.hand:
                 raise ValueError(f"{card.name} was not in {target.username}'s hand")
@@ -321,11 +318,15 @@ def play_card(card: Card | None = None, location: LocationRef | None = None,
             for candidate in target.hand:
                 if not candidate.is_playable(game_state, target):
                     continue
-                # Show the effective cost (King Richard's Crown, Robin Hood).
+                # Show the effective cost (King Richard's Crown).
                 candidate.effective_cost = _effective_cost(target, candidate)
                 if free or target.power.can_afford(candidate.effective_cost):
                     candidates.append(candidate)
-            chosen = game_state.choose("Choose a card to play", candidates)
+            chosen = game_state.choose(
+                "Choose a card to play",
+                candidates,
+                context=ChoiceContext(ChoicePurpose.PLAY_CARD, player=target),
+            )
         if chosen not in target.hand:
             raise ValueError(f"{chosen.name} was not in {target.username}'s hand")
         if not chosen.is_playable(game_state, target):
@@ -348,13 +349,34 @@ def play_card(card: Card | None = None, location: LocationRef | None = None,
                      if getattr(c, "type", "") == attaches_to]
             if not hosts:
                 raise ValueError(f"No {attaches_to} to attach {chosen.name} to")
-            host = game_state.choose(f"Attach {chosen.name} to which {attaches_to}?", hosts)
+            host = game_state.choose(
+                f"Attach {chosen.name} to which {attaches_to}?",
+                hosts,
+                context=ChoiceContext(
+                    ChoicePurpose.ATTACH_CARD_HOST,
+                    player=target,
+                    card=chosen,
+                ),
+            )
         elif not (is_condition or is_effect):
             if location is not None:
                 destination = _location(target, location)
             else:
                 # The player chooses where the card goes (any location).
-                destination = game_state.choose("Choose a location", list(target.board.locations))
+                context = (
+                    ChoiceContext(
+                        ChoicePurpose.PLAY_ALLY_LOCATION,
+                        player=target,
+                        card=chosen,
+                    )
+                    if card_type == ALLY
+                    else None
+                )
+                destination = game_state.choose(
+                    "Choose a location",
+                    list(target.board.locations),
+                    context=context,
+                )
 
         # Commit: remove from hand, pay the cost, then place the card.
         # The card's own effects resolve for its owner, even on an opponent's turn.
@@ -397,7 +419,11 @@ def play_ally_free(player: PlayerRef = None) -> Effect:
         allies = [c for c in target.hand if getattr(c, "type", "") == ALLY]
         if not allies:
             raise ValueError(f"{target.username} has no ally to play")
-        chosen = game_state.choose("Choose an ally to play for free", allies)
+        chosen = game_state.choose(
+            "Choose an ally to play for free",
+            allies,
+            context=ChoiceContext(ChoicePurpose.PLAY_CARD, player=target),
+        )
         play_card(card=chosen, player=target, free=True).execute(game_state)
 
     return Effect(name="Play an ally for free", function=do_effect)
@@ -426,7 +452,13 @@ def move_card(card: Card | None = None, new_location: LocationRef | None = None,
         for location in target.board.locations:
             for c in location.get_cards():
                 c.display_location = location.name
-        chosen = card or game_state.choose("Choose a card to move", movable)
+        context = (
+            ChoiceContext(ChoicePurpose.MOVE_CARD, player=target)
+            if card_type is None else None
+        )
+        chosen = card or game_state.choose(
+            "Choose a card to move", movable, context=context
+        )
         source = _find_location(target, chosen)
         if source is None:
             raise ValueError(f"{chosen.name} was not on {target.username}'s board")
@@ -434,7 +466,11 @@ def move_card(card: Card | None = None, new_location: LocationRef | None = None,
         if new_location is not None:
             destination = _location(target, new_location)
         else:
-            destination = game_state.choose("Choose a destination", target.board.get_adjacent_locations(source))
+            destinations = [
+                location for location in target.board.get_adjacent_locations(source)
+                if location.name not in chosen.cannot_enter
+            ]
+            destination = game_state.choose("Choose a destination", destinations)
 
         if destination is source:
             raise ValueError(f"{chosen.name} is already at {destination.name}")
@@ -465,7 +501,11 @@ def move_ally(card: Card | None = None, new_location: LocationRef | None = None,
                   if getattr(c, "type", "") == ALLY]
         if not allies:
             return
-        chosen = card or game_state.choose("Choose an ally to move", allies)
+        chosen = card or game_state.choose(
+            "Choose an ally to move",
+            allies,
+            context=ChoiceContext(ChoicePurpose.MOVE_CARD, player=target),
+        )
         source = _find_location(target, chosen)
         if source is None:
             raise ValueError(f"{chosen.name} is not on {target.username}'s board")
@@ -474,6 +514,10 @@ def move_ally(card: Card | None = None, new_location: LocationRef | None = None,
             destination = _location(target, new_location)
         else:
             others = [loc for loc in target.board.locations if loc is not source]
+            others = [
+                location for location in others
+                if location.name not in chosen.cannot_enter
+            ]
             destination = game_state.choose("Choose a destination", others)
 
         if destination is source:
@@ -488,10 +532,20 @@ def move_ally(card: Card | None = None, new_location: LocationRef | None = None,
     return Effect(name="Move an ally", function=do_effect)
 
 
-def optional(effect: Effect, prompt: str = "Use this effect?") -> Effect:
+def optional(
+    effect: Effect,
+    prompt: str = "Use this effect?",
+    context: ChoiceContext | None = None,
+) -> Effect:
     """Run ``effect`` only if the chooser confirms."""
     def do_effect(game_state: "GameState") -> None:
-        if game_state.confirm(prompt):
+        choice_context = context
+        if context is not None and context.player is None:
+            choice_context = replace(
+                context,
+                player=game_state.resolving_player or game_state.get_current_player(),
+            )
+        if game_state.confirm(prompt, choice_context):
             effect.execute(game_state)
 
     return Effect(name=f"Optional: {effect.name}", function=do_effect)
@@ -517,7 +571,15 @@ def move_self(adjacent: bool = False, player: PlayerRef = None) -> Effect:
             options = target.board.get_adjacent_locations(source)
         else:
             options = [loc for loc in target.board.locations if loc is not source]
-        destination = game_state.choose(f"Move {card.name} to", options)
+        destination = game_state.choose(
+            f"Move {card.name} to",
+            options,
+            context=ChoiceContext(
+                ChoicePurpose.MOVE_CARD_DESTINATION,
+                player=target,
+                card=card,
+            ),
+        )
 
         top = card in source.top_cards
         source.remove(card, top)
@@ -586,7 +648,14 @@ def remove_removable_item(player: PlayerRef = None) -> Effect:
         target = _player(player, game_state)
         options = [item for item in removable_items(target)
                    if target.power.can_afford(getattr(item, "removable_cost", 0))]
-        chosen = game_state.choose("Remove which item?", options)
+        chosen = game_state.choose(
+            "Remove which item?",
+            options,
+            context=ChoiceContext(
+                ChoicePurpose.REMOVE_REMOVABLE_ITEM,
+                player=target,
+            ),
+        )
         remove_attached_item(chosen, player).execute(game_state)
 
     return Effect(name="Remove an item", function=do_effect)
@@ -633,9 +702,24 @@ def steal_power_to_hero(victim: PlayerRef = None, max_amount: int = 4, player: P
         if not heroes:
             return
 
-        hero = game_state.choose("Attach stolen Power to which hero?", heroes)
+        hero = game_state.choose(
+            "Attach stolen Power to which hero?",
+            heroes,
+            context=ChoiceContext(
+                ChoicePurpose.STOLEN_POWER_HERO,
+                player=target,
+            ),
+        )
         limit = min(max_amount, target.power.amount)
-        amount = game_state.choose("How much Power to steal?", list(range(limit + 1)))
+        amount = game_state.choose(
+            "How much Power to steal?",
+            list(range(limit + 1)),
+            context=ChoiceContext(
+                ChoicePurpose.STOLEN_POWER_AMOUNT,
+                player=target,
+                card=hero,
+            ),
+        )
         target.spend_power(amount)
         hero.stored_power += amount
 
@@ -713,7 +797,15 @@ def steal_power_to_self(victim: PlayerRef = None, max_amount: int = 4, player: P
             raise ValueError("steal_power_to_self used outside a card resolution")
         target = _player(victim, game_state)
         limit = min(max_amount, target.power.amount)
-        amount = game_state.choose("How much Power to steal?", list(range(limit + 1)))
+        amount = game_state.choose(
+            "How much Power to steal?",
+            list(range(limit + 1)),
+            context=ChoiceContext(
+                ChoicePurpose.STOLEN_POWER_AMOUNT,
+                player=target,
+                card=card,
+            ),
+        )
         target.spend_power(amount)
         card.stored_power += amount
 
@@ -753,14 +845,19 @@ def move_hero_to(destination: LocationRef, exclude: LocationRef | None = None,
     def do_effect(game_state: "GameState") -> None:
         target = _player(player, game_state)
         excluded = _location(target, exclude) if exclude is not None else None
+        dest = _location(target, destination)
         candidates = [card for location in target.board.locations if location is not excluded
                       for card in location.top_cards if getattr(card, "type", "") == HERO]
         if not candidates:
             return
 
+        candidates = [
+            card for card in candidates if dest.name not in card.cannot_enter
+        ]
+        if not candidates:
+            return
         chosen = game_state.choose("Choose a hero to move", candidates)
         source = _find_location(target, chosen)
-        dest = _location(target, destination)
         if source is dest:
             raise ValueError(f"{chosen.name} is already at {dest.name}")
         if dest.name in getattr(chosen, "cannot_enter", []):
@@ -789,7 +886,11 @@ def vanquish(hero: Card | None = None, allies: list[Card] | None = None,
     def do_effect(game_state: "GameState") -> None:
         target = _player(player, game_state)
         heroes = [c for loc in target.board.locations for c in loc.top_cards]
-        chosen_hero = hero or game_state.choose("Choose a hero to vanquish", heroes)
+        chosen_hero = hero or game_state.choose(
+            "Choose a hero to vanquish",
+            heroes,
+            context=ChoiceContext(ChoicePurpose.VANQUISH_HERO, player=target),
+        )
         hero_location = _find_location(target, chosen_hero)
         if hero_location is None:
             raise ValueError(f"{chosen_hero.name} is not on {target.username}'s board")
@@ -810,7 +911,16 @@ def vanquish(hero: Card | None = None, allies: list[Card] | None = None,
         candidates = [c for loc in target.board.locations for c in loc.bottom_cards
                       if getattr(c, "type", "") == ALLY and can_reach(c)]
         chosen_allies = allies if allies is not None else game_state.choose_many(
-            "Choose allies to vanquish with", candidates, min_count=1)
+            "Choose allies to vanquish with",
+            candidates,
+            min_count=1,
+            context=ChoiceContext(
+                ChoicePurpose.VANQUISH_ALLIES,
+                player=target,
+                card=chosen_hero,
+                required_strength=_strength(chosen_hero, target),
+            ),
+        )
         if any(not can_reach(ally) for ally in chosen_allies):
             raise ValueError("All allies must be within range of the vanquished hero")
         if sum(_strength(ally, target) for ally in chosen_allies) < _strength(chosen_hero, target):
@@ -884,7 +994,14 @@ def _fate_resolve(game_state: "GameState", player: PlayerRef) -> None:
         current = game_state.get_current_player()
         opponents = [p for p in game_state.players if p is not current]
         target = (opponents[0] if len(opponents) == 1
-                  else game_state.choose("Fate which player?", opponents))
+                  else game_state.choose(
+                      "Fate which player?",
+                      opponents,
+                      context=ChoiceContext(
+                          ChoicePurpose.FATE_PLAYER,
+                          player=current,
+                      ),
+                  ))
     else:
         target = _player(player, game_state)
     revealed = target.fate_deck.draw(2)
@@ -913,7 +1030,16 @@ def _fate_resolve(game_state: "GameState", player: PlayerRef) -> None:
         game_state.notify(f"Fate: no playable cards ({names}). Both discarded.")
         return
 
-    chosen = game_state.choose("Choose a fate card to play", revealed, disabled)
+    chosen = game_state.choose(
+        "Choose a fate card to play",
+        revealed,
+        disabled,
+        context=ChoiceContext(
+            ChoicePurpose.FATE_CARD,
+            player=game_state.get_current_player(),
+            target_player=target,
+        ),
+    )
     for other in revealed:
         if other is not chosen:
             target.fate_deck.discard(other)
@@ -933,13 +1059,30 @@ def _fate_resolve(game_state: "GameState", player: PlayerRef) -> None:
             if not hosts:
                 target.fate_deck.discard(chosen)
                 return
-            host = game_state.choose(f"Attach {chosen.name} to which {attaches_to}?", hosts)
+            host = game_state.choose(
+                f"Attach {chosen.name} to which {attaches_to}?",
+                hosts,
+                context=ChoiceContext(
+                    ChoicePurpose.ATTACH_CARD_HOST,
+                    player=target,
+                    card=chosen,
+                ),
+            )
             host.attached_items.append(chosen)
             chosen.on_play(game_state)
         elif card_type == HERO:
             options = [loc for loc in target.board.locations
                        if loc.name not in getattr(chosen, "cannot_enter", [])]
-            location = game_state.choose("Choose where to play the hero", options)
+            location = game_state.choose(
+                "Choose where to play the hero",
+                options,
+                context=ChoiceContext(
+                    ChoicePurpose.PLAY_HERO_LOCATION,
+                    player=game_state.get_current_player(),
+                    target_player=target,
+                    card=chosen,
+                ),
+            )
             location.add(chosen, True)
             chosen.on_play(game_state)
             _fire_hero_played(location, game_state)

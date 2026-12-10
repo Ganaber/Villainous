@@ -1,0 +1,521 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from engine.actions.common import gain_power, pending
+from engine.ai.heuristic import HeuristicAI
+from engine.choices import ChoiceContext, ChoicePurpose
+from engine.constants import GAIN_POWER, HERO, PLAY_CARD
+from engine.game_state import GameState
+from engine.player import Player
+from engine.token import Token
+from engine.villains.prince_john import const
+from engine.villains.prince_john.prince_john import PrinceJohn
+
+
+def make_player() -> Player:
+    villain = PrinceJohn()
+    return Player(
+        "Test",
+        villain,
+        villain.get_villain_deck(),
+        villain.get_fate_deck(),
+        villain.get_board(),
+    )
+
+
+def find_card(player: Player, name: str):
+    return next(
+        card for card in player.villain_deck.get_all_cards()
+        + player.fate_deck.get_all_cards()
+        if card.name == name
+    )
+
+
+class HeuristicAITests(unittest.TestCase):
+    def test_play_choice_prefers_higher_value_card(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        greed = find_card(player, const.GREED)
+        trigger = find_card(player, const.TRIGGER)
+
+        chosen = ai.choose(
+            "Choose a card to play",
+            [trigger, greed],
+            context=ChoiceContext(ChoicePurpose.PLAY_CARD, player=player),
+        )
+
+        self.assertIs(chosen, greed)
+
+    def test_taxes_bonus_increases_with_every_hero(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        taxes = find_card(player, const.BEAUTIFUL_LOVELY_TAXES)
+        hero_names = [
+            const.ALAN_A_DALE,
+            const.FRIAR_TUCK,
+            const.KING_RICHARD,
+            const.LADY_KLUCK,
+        ]
+        context = ChoiceContext(ChoicePurpose.PLAY_CARD, player=player)
+
+        no_heroes = ai.card_value(
+            taxes, context, effective_cost=taxes.cost
+        )
+        self.assertEqual(no_heroes, ai.villain_card_values[taxes.name])
+
+        for name in hero_names:
+            hero = find_card(player, name)
+            player.board.locations[0].add(hero, top=True)
+
+        with_heroes = ai.card_value(
+            taxes, context, effective_cost=taxes.cost
+        )
+        self.assertEqual(
+            with_heroes,
+            ai.villain_card_values[taxes.name]
+            + ai._gain_power_value(player, len(hero_names)),
+        )
+
+    def test_golden_arrow_prefers_ally_with_bow_and_arrows(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        golden_arrow = find_card(player, const.GOLDEN_ARROW)
+        bow = find_card(player, const.BOW_AND_ARROWS)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+        wolf_archers = find_card(player, const.WOLF_ARCHERS)
+        rhino_guards.attached_items.append(bow)
+
+        chosen = ai.choose(
+            "Attach item",
+            [rhino_guards, wolf_archers],
+            context=ChoiceContext(
+                ChoicePurpose.ATTACH_CARD_HOST,
+                player=player,
+                card=golden_arrow,
+            ),
+        )
+
+        self.assertIs(chosen, rhino_guards)
+
+    def test_stolen_power_prefers_strong_low_fate_hero(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        alan = find_card(player, const.ALAN_A_DALE)
+        king_richard = find_card(player, const.KING_RICHARD)
+        alan.stored_power = 3
+        king_richard.stored_power = 0
+
+        chosen = ai.choose(
+            "Attach stolen Power",
+            [alan, king_richard],
+            context=ChoiceContext(
+                ChoicePurpose.STOLEN_POWER_HERO,
+                player=player,
+            ),
+        )
+
+        self.assertIs(chosen, king_richard)
+
+    def test_stolen_power_amount_always_uses_maximum(self):
+        ai = HeuristicAI(seed=1)
+        chosen = ai.choose(
+            "How much Power",
+            [0, 1, 2, 3, 4],
+            context=ChoiceContext(
+                ChoicePurpose.STOLEN_POWER_AMOUNT,
+                player=None,
+            ),
+        )
+        self.assertEqual(chosen, 4)
+
+    def test_remove_removable_item_prefers_high_fate_hero(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        clever = find_card(player, const.CLEVER_DISGUISE)
+        alan = find_card(player, const.ALAN_A_DALE)
+        king_richard = find_card(player, const.KING_RICHARD)
+        alan.attached_items.append(clever)
+        player.power.set_resource(10)
+        player.board.locations[0].add(alan, top=True)
+        player.board.locations[1].add(king_richard, top=True)
+
+        chosen = ai.choose(
+            "Remove which item?",
+            [clever],
+            context=ChoiceContext(
+                ChoicePurpose.REMOVE_REMOVABLE_ITEM,
+                player=player,
+            ),
+        )
+        self.assertIs(chosen, clever)
+
+    def test_sheriff_moves_toward_location_with_a_hero(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        sheriff = find_card(player, const.SHERIFF_OF_NOTTINGHAM)
+        hero = find_card(player, const.KING_RICHARD)
+        player.board.locations[2].add(hero, top=True)
+        locations = [
+            player.board.locations[0],
+            player.board.locations[2],
+        ]
+
+        chosen = ai.choose(
+            "Move Sheriff",
+            locations,
+            context=ChoiceContext(
+                ChoicePurpose.MOVE_CARD_DESTINATION,
+                player=player,
+                card=sheriff,
+            ),
+        )
+        self.assertIs(chosen, player.board.locations[2])
+
+    def test_hero_location_penalizes_warrant(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        hero = find_card(player, const.KING_RICHARD)
+        warrant = find_card(player, const.WARRANT)
+        warrant_location = player.board.locations[0]
+        warrant_location.add(warrant, top=False)
+
+        score_with_warrant = ai._score_hero_location(
+            player,
+            warrant_location,
+            hero,
+        )
+        score_without_warrant = ai._score_hero_location(
+            player,
+            player.board.locations[1],
+            hero,
+        )
+
+        self.assertLess(score_with_warrant, score_without_warrant)
+
+    def test_hero_location_prefers_uncovered_actions_and_lower_threat(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        hero = find_card(player, const.KING_RICHARD)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+
+        covered_location = player.board.locations[0]
+        covered_location.add(
+            find_card(player, const.ALAN_A_DALE),
+            top=True,
+        )
+        player.board.locations[1].add(rhino_guards, top=False)
+
+        chosen = ai.choose(
+            "Choose where to play the hero",
+            player.board.locations,
+            context=ChoiceContext(
+                ChoicePurpose.PLAY_HERO_LOCATION,
+                player=player,
+                target_player=player,
+                card=hero,
+            ),
+        )
+
+        self.assertIsNot(chosen, covered_location)
+
+    def test_imprison_bonus_prefers_isolated_heroes(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        imprison = find_card(player, const.IMPRISON)
+        alan = find_card(player, const.ALAN_A_DALE)
+        friar = find_card(player, const.FRIAR_TUCK)
+        context = ChoiceContext(ChoicePurpose.PLAY_CARD, player=player)
+
+        player.board.locations[0].add(alan, top=True)
+        isolated_value = ai.card_value(
+            imprison, context, effective_cost=imprison.cost
+        )
+
+        player.board.locations[0].add(friar, top=True)
+        crowded_value = ai.card_value(
+            imprison, context, effective_cost=imprison.cost
+        )
+
+        base_value = ai.villain_card_values[imprison.name]
+        cost_penalty = imprison.cost * ai.tuning["card_cost_penalty"]
+        isolated_bonus = isolated_value - base_value + cost_penalty
+        crowded_bonus = crowded_value - base_value + cost_penalty
+
+        self.assertGreater(isolated_value, crowded_value)
+        self.assertEqual(
+            isolated_bonus,
+            ai.tuning["imprison_location_bonus"],
+        )
+        self.assertEqual(
+            crowded_bonus,
+            ai.tuning["imprison_location_bonus"] / 2,
+        )
+
+    def test_discard_choice_discards_low_value_card(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        greed = find_card(player, const.GREED)
+        trigger = find_card(player, const.TRIGGER)
+
+        chosen = ai.choose_many(
+            "Discard a card",
+            [greed, trigger],
+            min_count=1,
+            max_count=1,
+            context=ChoiceContext(ChoicePurpose.DISCARD_CARDS, player=player),
+        )
+
+        self.assertEqual(chosen, [trigger])
+
+    def test_vanquish_choice_selects_enough_strength(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        hero = find_card(player, const.KING_RICHARD)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+        wolf_archers = find_card(player, const.WOLF_ARCHERS)
+        player.board.locations[0].add(hero, top=True)
+        player.board.locations[0].add(rhino_guards, top=False)
+        player.board.locations[1].add(wolf_archers, top=False)
+
+        chosen = ai.choose_many(
+            "Choose allies to vanquish with",
+            [rhino_guards, wolf_archers],
+            min_count=1,
+            context=ChoiceContext(
+                ChoicePurpose.VANQUISH_ALLIES,
+                player=player,
+                card=hero,
+                required_strength=hero.strength or 0,
+            ),
+        )
+
+        self.assertGreaterEqual(
+            sum(ally.strength or 0 for ally in chosen),
+            hero.strength or 0,
+        )
+
+    def test_vanquish_prefers_strength_fit_before_ally_utility(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        hero = find_card(player, const.KING_RICHARD)
+        hero.strength = 5
+        sheriff = find_card(player, const.SHERIFF_OF_NOTTINGHAM)
+        sir_hiss = find_card(player, const.SIR_HISS)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+        sheriff.strength = 3
+        sir_hiss.strength = 2
+        rhino_guards.strength = 6
+
+        chosen = ai.choose_many(
+            "Choose allies to vanquish with",
+            [sheriff, sir_hiss, rhino_guards],
+            min_count=1,
+            context=ChoiceContext(
+                ChoicePurpose.VANQUISH_ALLIES,
+                player=player,
+                card=hero,
+                required_strength=5,
+            ),
+        )
+
+        self.assertCountEqual(chosen, [sheriff, sir_hiss])
+
+    def test_vanquish_preserves_sheriff_and_sir_hiss_when_strength_ties(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        hero = find_card(player, const.KING_RICHARD)
+        hero.strength = 5
+        sheriff = find_card(player, const.SHERIFF_OF_NOTTINGHAM)
+        sir_hiss = find_card(player, const.SIR_HISS)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+        wolf_archers = find_card(player, const.WOLF_ARCHERS)
+        sheriff.strength = 3
+        sir_hiss.strength = 2
+        rhino_guards.strength = 3
+        wolf_archers.strength = 2
+
+        chosen = ai.choose_many(
+            "Choose allies to vanquish with",
+            [sheriff, sir_hiss, rhino_guards, wolf_archers],
+            min_count=1,
+            context=ChoiceContext(
+                ChoicePurpose.VANQUISH_ALLIES,
+                player=player,
+                card=hero,
+                required_strength=5,
+            ),
+        )
+
+        self.assertCountEqual(chosen, [rhino_guards, wolf_archers])
+
+    def test_vanquish_prefers_golden_arrow_and_bow_protected_allies(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        hero = find_card(player, const.KING_RICHARD)
+        hero.strength = 4
+        sheriff = find_card(player, const.SHERIFF_OF_NOTTINGHAM)
+        bow = find_card(player, const.BOW_AND_ARROWS)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+        golden_arrow = find_card(player, const.GOLDEN_ARROW)
+        sheriff.strength = 3
+        rhino_guards.strength = 4
+        sheriff.attached_items.append(bow)
+        rhino_guards.attached_items.append(golden_arrow)
+
+        chosen = ai.choose_many(
+            "Choose allies to vanquish with",
+            [sheriff, rhino_guards],
+            min_count=1,
+            context=ChoiceContext(
+                ChoicePurpose.VANQUISH_ALLIES,
+                player=player,
+                card=hero,
+                required_strength=4,
+            ),
+        )
+
+        self.assertEqual(chosen, [rhino_guards])
+
+        rhino_guards.attached_items.remove(golden_arrow)
+        chosen = ai.choose_many(
+            "Choose allies to vanquish with",
+            [sheriff, rhino_guards],
+            min_count=1,
+            context=ChoiceContext(
+                ChoicePurpose.VANQUISH_ALLIES,
+                player=player,
+                card=hero,
+                required_strength=4,
+            ),
+        )
+        self.assertEqual(chosen, [sheriff])
+
+    def test_play_action_avoids_intimidation_without_a_vanquishable_hero(self):
+        player = make_player()
+        player.power.set_resource(20)
+        player.hand = [find_card(player, const.INTIMIDATION)]
+        game_state = GameState([player])
+        action = pending("Play a Card", PLAY_CARD)
+        ai = HeuristicAI(seed=1)
+
+        self.assertLess(ai.score_action(game_state, action), 0)
+
+    def test_play_card_value_uses_current_location_cost_reduction(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        rhino_guards = find_card(player, const.RHINO_GUARDS)
+        modifier = find_card(player, const.WARRANT)
+        modifier.cost_reduction = 1
+        player.mover_location = 0
+        player.board.locations[0].add(modifier, top=False)
+        context = ChoiceContext(ChoicePurpose.PLAY_CARD, player=player)
+
+        base_value = ai.card_value(
+            rhino_guards, context, effective_cost=rhino_guards.cost
+        )
+        reduced_value = ai.card_value(rhino_guards, context)
+
+        self.assertAlmostEqual(reduced_value, base_value + 0.75)
+
+    def test_friar_tuck_bonus_uses_most_warrants_at_one_location(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        friar = find_card(player, const.FRIAR_TUCK)
+        warrants = [
+            card for card in player.villain_deck.get_all_cards()
+            if card.name == const.WARRANT
+        ]
+        context = ChoiceContext(
+            ChoicePurpose.FATE_CARD,
+            target_player=player,
+        )
+
+        base_value = ai.card_value(friar, context)
+        player.board.locations[0].add(warrants[0], top=False)
+        player.board.locations[0].add(warrants[1], top=False)
+        player.board.locations[1].add(warrants[2], top=False)
+        with_warrants = ai.card_value(friar, context)
+
+        self.assertAlmostEqual(
+            with_warrants,
+            base_value + 2 * ai.tuning["friar_tuck_warrant_bonus"],
+        )
+
+    def test_warrant_bonus_scales_with_heroes_left_in_both_piles(self):
+        player = make_player()
+        ai = HeuristicAI(seed=1)
+        warrant = find_card(player, const.WARRANT)
+        context = ChoiceContext(ChoicePurpose.PLAY_CARD, player=player)
+        base_context = ChoiceContext(ChoicePurpose.PLAY_CARD)
+        base_value = ai.card_value(
+            warrant, base_context, effective_cost=warrant.cost
+        )
+        heroes = [
+            card for card in player.fate_deck.get_all_cards()
+            if card.type == HERO
+        ]
+        self.assertEqual(len(heroes), 9)
+        self.assertAlmostEqual(
+            ai.card_value(warrant, context, effective_cost=warrant.cost),
+            base_value + 1.0,
+        )
+
+        remaining_hero = heroes[0]
+        for hero in heroes[1:]:
+            player.fate_deck.delete(hero)
+        player.fate_deck.delete(remaining_hero)
+        player.fate_deck.discard(remaining_hero)
+        self.assertAlmostEqual(
+            ai.card_value(warrant, context, effective_cost=warrant.cost),
+            base_value + 1 / 9,
+        )
+
+        player.fate_deck.delete(remaining_hero)
+        self.assertAlmostEqual(
+            ai.card_value(warrant, context, effective_cost=warrant.cost),
+            base_value,
+        )
+
+    def test_robin_hood_reduces_power_gain_not_card_cost(self):
+        player = make_player()
+        robin_hood = find_card(player, const.ROBIN_HOOD)
+        self.assertEqual(robin_hood.power_gain_reduction, 1)
+        self.assertFalse(hasattr(robin_hood, "cost_increase"))
+        player.board.locations[0].add(robin_hood, top=True)
+        game_state = GameState([player])
+
+        gain_power(3).do_action(game_state)
+
+        self.assertEqual(player.power.amount, 2)
+
+    def test_board_token_does_not_break_action_or_movable_card_scoring(self):
+        player = make_player()
+        player.board.locations[0].add(Token("test marker"), top=False)
+        game_state = GameState([player])
+        ai = HeuristicAI(seed=1)
+        action = gain_power(2)
+
+        self.assertGreaterEqual(ai.score_action(game_state, action), 0)
+        self.assertEqual(ai._movable_cards(player), [])
+
+    def test_weights_can_be_updated_and_saved_for_training(self):
+        ai = HeuristicAI(seed=1)
+        ai.action_values[GAIN_POWER] = 3.25
+        ai.tuning["card_cost_penalty"] = 1.25
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "trained_weights.json"
+            ai.save_weights(path)
+            reloaded = HeuristicAI(weights_path=path)
+
+        self.assertEqual(reloaded.action_values[GAIN_POWER], 3.25)
+        self.assertEqual(
+            reloaded.villain_card_values[const.GREED],
+            ai.villain_card_values[const.GREED],
+        )
+        self.assertEqual(reloaded.tuning["card_cost_penalty"], 1.25)
+
+
+if __name__ == "__main__":
+    unittest.main()

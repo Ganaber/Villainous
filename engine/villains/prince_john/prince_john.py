@@ -14,6 +14,7 @@ from engine.villains.prince_john import const
 from engine import constants as g_const
 from engine.cards.trigger_type import TriggerType
 from engine.effects.effect import Effect
+from engine.choices import ChoiceContext, ChoicePurpose
 
 
 class PrinceJohn(Villain):
@@ -69,7 +70,13 @@ class PrinceJohn(Villain):
                                                        card_functions.can_vanquish()),
                         effects={TriggerType.ON_PLAY: Effect.sequence(
                             "Set a Trap",
-                            effects.optional(effects.move_ally(), "Move an ally?"),
+                            effects.optional(
+                                effects.move_ally(),
+                                "Move an ally?",
+                                ChoiceContext(
+                                    ChoicePurpose.MOVE_ALLY_IF_NEEDED,
+                                ),
+                            ),
                             effects.vanquish(),
                         )})
 
@@ -149,7 +156,7 @@ class PrinceJohn(Villain):
 
         def robin_hood() -> Card:
             return Card(const.ROBIN_HOOD, 0, const.ROBIN_HOOD_FRONT_IMAGE_PATH, const.FATE_CARD_BACK_IMAGE_PATH, g_const.HERO, g_const.FATE, strength=5,
-                        cost_increase=1, power_gain_reduction=1)
+                        power_gain_reduction=1)
 
         def skippy() -> Card:
             return Card(const.SKIPPY, 0, const.SKIPPY_FRONT_IMAGE_PATH, const.FATE_CARD_BACK_IMAGE_PATH, g_const.HERO, g_const.FATE, strength=2,

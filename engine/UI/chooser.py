@@ -16,7 +16,7 @@ from typing import Callable, Sequence
 
 import pygame
 
-from engine.choices import ChoiceCancelled, ChoiceError
+from engine.choices import ChoiceCancelled, ChoiceContext, ChoiceError
 from engine.UI import assets
 
 PANEL_BG = (18, 20, 28, 240)
@@ -79,11 +79,13 @@ class InteractiveChooser:
         return image
 
     # ---- Chooser protocol
-    def choose(self, prompt: str, options: Sequence, disabled: Sequence = ()) -> object:
+    def choose(self, prompt: str, options: Sequence, disabled: Sequence = (),
+               context: ChoiceContext | None = None) -> object:
         return self._run(prompt, list(options), multi=False, disabled=list(disabled))
 
     def choose_many(self, prompt: str, options: Sequence,
-                    min_count: int = 0, max_count: int | None = None) -> list:
+                    min_count: int = 0, max_count: int | None = None,
+                    context: ChoiceContext | None = None) -> list:
         return self._run(prompt, list(options), multi=True,
                          min_count=min_count, max_count=max_count)
 

@@ -50,6 +50,7 @@ def gain_power(amount: int) -> Action:
         name=f"Gain {amount} Power",
         effect=effects.gain_power(amount),
         intent=GAIN_POWER,
+        amount=amount,
     )
 
 

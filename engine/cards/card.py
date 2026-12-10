@@ -26,7 +26,6 @@ class Card(GameObject):
                  protects_ally: bool = False,
                  prevents_vanquish: bool = False,
                  cost_reduction: int = 0,
-                 cost_increase: int = 0,
                  aura_strength: int = 0,
                  aura_target: str | None = None,
                  unlock_actions: bool = False,
@@ -47,7 +46,6 @@ class Card(GameObject):
         self.protects_ally: bool = protects_ally        # discarded instead of its ally in a vanquish
         self.prevents_vanquish: bool = prevents_vanquish  # its host hero cannot be vanquished
         self.cost_reduction: int = cost_reduction       # reduces card costs while the mover is here
-        self.cost_increase: int = cost_increase         # raises card costs while on the board (Robin Hood)
         self.aura_strength: int = aura_strength         # strength granted to other cards here (Nutsy/Trigger)
         self.aura_target: str | None = aura_target      # which type the aura affects (ALLY or HERO)
         self.unlock_actions: bool = unlock_actions      # reopens covered actions here (Sir Hiss)

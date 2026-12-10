@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 from typing import Sequence
 
-from engine.choices import ChoiceError
+from engine.choices import ChoiceContext, ChoiceError
 from engine.turn_state import TurnState
 
 
@@ -30,14 +30,16 @@ class AI:
         self._random = random.Random(seed)
 
     # ---- Chooser protocol
-    def choose(self, prompt: str, options: Sequence, disabled: Sequence = ()):
+    def choose(self, prompt: str, options: Sequence, disabled: Sequence = (),
+               context: ChoiceContext | None = None):
         available = [option for option in options if option not in disabled]
         if not available:
             raise ChoiceError(f"No options for {prompt!r}")
         return self._random.choice(available)
 
     def choose_many(self, prompt: str, options: Sequence,
-                    min_count: int = 0, max_count: int | None = None) -> list:
+                    min_count: int = 0, max_count: int | None = None,
+                    context: ChoiceContext | None = None) -> list:
         options = list(options)
         if len(options) < min_count:
             raise ChoiceError(f"Not enough options for {prompt!r}")

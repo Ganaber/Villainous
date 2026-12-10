@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from typing import Sequence, TypeVar
 
-from engine.choices import ChoiceCancelled, ChoiceError, Chooser, FirstChoice
+from engine.choices import (
+    ChoiceCancelled,
+    ChoiceContext,
+    ChoiceError,
+    Chooser,
+    FirstChoice,
+)
 from engine.constants import CONDITION
 from engine.player import Player
 from engine.turn_state import TurnState
@@ -175,7 +181,8 @@ class GameState:
         return self.deciding_player or self.resolving_player
 
     def choose(self, prompt: str, options: Sequence[T],
-               disabled: Sequence[T] = ()) -> T:
+               disabled: Sequence[T] = (),
+               context: ChoiceContext | None = None) -> T:
         """Ask the deciding player's chooser to pick one of ``options``.
 
         Effects call this instead of deciding themselves. ``disabled`` options
@@ -184,19 +191,28 @@ class GameState:
         """
         if not options:
             raise ChoiceError(f"No options for {prompt!r}")
-        return self._chooser_for(self._decider()).choose(prompt, options, disabled)
+        chooser = self._chooser_for(self._decider())
+        if context is None:
+            return chooser.choose(prompt, options, disabled)
+        return chooser.choose(prompt, options, disabled, context=context)
 
     def choose_many(self, prompt: str, options: Sequence[T],
-                    min_count: int = 0, max_count: int | None = None) -> list[T]:
+                    min_count: int = 0, max_count: int | None = None,
+                    context: ChoiceContext | None = None) -> list[T]:
         """Ask the deciding player's chooser to pick a subset of ``options``."""
         if len(options) < min_count:
             raise ChoiceError(f"Not enough options for {prompt!r}")
-        return self._chooser_for(self._decider()).choose_many(
-            prompt, options, min_count, max_count)
+        chooser = self._chooser_for(self._decider())
+        if context is None:
+            return chooser.choose_many(prompt, options, min_count, max_count)
+        return chooser.choose_many(
+            prompt, options, min_count, max_count, context=context)
 
-    def confirm(self, prompt: str) -> bool:
+    def confirm(
+        self, prompt: str, context: ChoiceContext | None = None
+    ) -> bool:
         """Ask a yes/no question (for optional effects)."""
-        return bool(self._chooser_for(self._decider()).choose(prompt, [True, False]))
+        return bool(self.choose(prompt, [True, False], context=context))
 
     def notify(self, message: str) -> None:
         """Log a message and show it to the deciding player (a popup in the UI)."""
