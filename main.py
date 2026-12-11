@@ -20,7 +20,9 @@ Human players use InteractiveChooser; AI players use an AI from engine.ai.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import textwrap
 
 import pygame
 
@@ -35,6 +37,7 @@ from engine.effects import common as effects
 from engine.UI.chooser import InteractiveChooser
 from engine.UI.render import Renderer, load_layout, scaled
 from engine.UI.snapshot import build_snapshot
+from engine.UI.state_input import game_from_snapshot
 from engine.villains.prince_john.prince_john import PrinceJohn
 
 WINDOW_SIZE = (1280, 800)
@@ -301,6 +304,7 @@ def run_ai_selection(
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
+                pygame.event.post(event)
                 return None
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
@@ -468,6 +472,28 @@ def run_game(
     confirm_end = False  # SPACE must be pressed twice to end the turn
     last_ai_turn_ms = pygame.time.get_ticks()
     turn_delay_ms = int(ai_selection[2] * 1000)
+
+    def input_state() -> None:
+        nonlocal game, match_logger, match_logger_finished
+        nonlocal confirm_end, last_ai_turn_ms, status
+        source = _prompt_state_json(screen, clock, render_now)
+        if source is None:
+            return
+        try:
+            loaded_game = game_from_snapshot(json.loads(source), game)
+        except (json.JSONDecodeError, ValueError) as exc:
+            status = f"State input error: {exc}"
+            game.log(status)
+            return
+        if match_logger is not None:
+            match_logger.finish(game)
+        game = loaded_game
+        match_logger = AIMatchLogger(game) if logging_enabled else None
+        match_logger_finished = False
+        confirm_end = False
+        last_ai_turn_ms = pygame.time.get_ticks()
+        status = "Loaded input state."
+
     running = True
     while running:
         # If it's an AI's turn, let it play the whole turn, then continue.
@@ -489,6 +515,9 @@ def run_game(
                         confirm_end = False
                         status = "New game."
                         last_ai_turn_ms = pygame.time.get_ticks()
+                elif (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                      and _input_state_button_rect(screen.get_size()).collidepoint(event.pos)):
+                    input_state()
             if not running:
                 break
 
@@ -496,6 +525,7 @@ def run_game(
             if now - last_ai_turn_ms < turn_delay_ms:
                 screen.blit(render_now(), (0, 0))
                 _draw_status(screen, status, [])
+                _draw_input_state_button(screen)
                 pygame.display.flip()
                 clock.tick(30)
                 continue
@@ -582,6 +612,10 @@ def run_game(
                         break  # the chooser consumed events; restart the loop
                     else:
                         status = "No action with that number."
+            elif (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                  and _input_state_button_rect(screen.get_size()).collidepoint(event.pos)):
+                input_state()
+                break
             elif event.type == pygame.VIDEORESIZE:
                 screen = pygame.display.set_mode((event.w, event.h), pygame.RESIZABLE)
                 chooser.screen = screen
@@ -595,8 +629,102 @@ def run_game(
 
         screen.blit(render_now(), (0, 0))
         _draw_status(screen, status, legal)
+        _draw_input_state_button(screen)
         pygame.display.flip()
         clock.tick(30)
+
+
+def _input_state_button_rect(size: tuple[int, int]) -> pygame.Rect:
+    width, height = size
+    return pygame.Rect(10, max(10, height - 42), 132, 32)
+
+
+def _draw_input_state_button(screen: pygame.Surface) -> None:
+    rect = _input_state_button_rect(screen.get_size())
+    pygame.draw.rect(screen, (28, 31, 43), rect, border_radius=5)
+    pygame.draw.rect(screen, (255, 198, 66), rect, width=2, border_radius=5)
+    label = pygame.font.SysFont("consolas", 16).render("Input State", True, (240, 240, 248))
+    screen.blit(label, label.get_rect(center=rect.center))
+
+
+def _read_clipboard_text() -> str:
+    if not pygame.scrap.get_init():
+        pygame.scrap.init()
+    clipboard = pygame.scrap.get(pygame.SCRAP_TEXT)
+    if not clipboard:
+        return ""
+    return clipboard.decode("utf-8-sig").rstrip("\x00")
+
+
+def _prompt_state_json(screen, clock, render_now) -> str | None:
+    """Collect JSON text; Ctrl+V pastes, Ctrl+Enter submits, and Escape cancels."""
+    pygame.key.start_text_input()
+    value = ""
+    clipboard_notice = ""
+    font = pygame.font.SysFont("consolas", 16)
+    try:
+        while True:
+            width, height = screen.get_size()
+            screen.blit(render_now(), (0, 0))
+            shade = pygame.Surface((width, height), pygame.SRCALPHA)
+            shade.fill((0, 0, 0, 190))
+            screen.blit(shade, (0, 0))
+
+            panel = pygame.Rect(40, 40, max(320, width - 80), max(240, height - 80))
+            panel.clamp_ip(screen.get_rect())
+            pygame.draw.rect(screen, (18, 20, 28), panel, border_radius=8)
+            pygame.draw.rect(screen, (255, 198, 66), panel, width=2, border_radius=8)
+            title = font.render("Input State JSON", True, (255, 198, 66))
+            screen.blit(title, (panel.x + 16, panel.y + 12))
+            help_text = font.render(
+                "Ctrl+V paste a snapshot or fixture. Ctrl+Enter loads; Esc cancels.",
+                True,
+                (180, 184, 198),
+            )
+            screen.blit(help_text, (panel.x + 16, panel.y + 38))
+            if clipboard_notice:
+                notice = font.render(clipboard_notice, True, (230, 120, 120))
+                screen.blit(notice, (panel.x + 16, panel.y + 58))
+
+            area_y = panel.y + (88 if clipboard_notice else 68)
+            area = pygame.Rect(panel.x + 14, area_y, panel.width - 28, panel.bottom - area_y - 14)
+            pygame.draw.rect(screen, (10, 11, 16), area, border_radius=4)
+            pygame.draw.rect(screen, (70, 74, 92), area, width=1, border_radius=4)
+            columns = max(1, area.width // max(1, font.size("M")[0]))
+            display_lines = []
+            for line in value.splitlines() or [""]:
+                display_lines.extend(textwrap.wrap(
+                    line, width=columns, replace_whitespace=False, drop_whitespace=False,
+                ) or [""])
+            visible_count = max(1, (area.height - 12) // 20)
+            for row, line in enumerate(display_lines[-visible_count:]):
+                rendered = font.render(line, True, (240, 240, 248))
+                screen.blit(rendered, (area.x + 8, area.y + 6 + row * 20))
+            pygame.display.flip()
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    return None
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        return None
+                    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        if event.mod & pygame.KMOD_CTRL:
+                            return value.strip() or None
+                        value += "\n"
+                    elif event.key == pygame.K_v and event.mod & pygame.KMOD_CTRL:
+                        try:
+                            value += _read_clipboard_text()
+                            clipboard_notice = ""
+                        except (pygame.error, UnicodeDecodeError) as exc:
+                            clipboard_notice = f"Clipboard unavailable: {exc}"
+                    elif event.key == pygame.K_BACKSPACE:
+                        value = value[:-1]
+                elif event.type == pygame.TEXTINPUT:
+                    value += event.text
+            clock.tick(30)
+    finally:
+        pygame.key.stop_text_input()
 
 
 def _draw_status(screen, status: str, legal: list[dict]) -> None:

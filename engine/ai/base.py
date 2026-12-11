@@ -64,9 +64,10 @@ class AI:
         previous = game_state.chooser
         game_state.chooser = self
         try:
-            self._advance_to(game_state, TurnState.MOVING)
-            self.decide_move(game_state)
-            self._advance_to(game_state, TurnState.ACTIONS)
+            if game_state.turn_stage is not TurnState.ACTIONS:
+                self._advance_to(game_state, TurnState.MOVING)
+                self.decide_move(game_state)
+                self._advance_to(game_state, TurnState.ACTIONS)
             self.decide_actions(game_state)
         finally:
             # Restore the default chooser before ending the turn, so the next

@@ -3,5 +3,26 @@ My attempt at making a Single / Multiplayer version of Ravensburger's Disney Vil
 
 
 --- UI ---
+- TO RUN playable game: `python main.py`
 - TO RUN: python -m engine.UI.render --window
 - Arrow keys to switch between example positions
+
+The playable window also has an **Input State** button. Paste either a snapshot
+object or a fixture object from `engine/UI/example_screenshots.json`, then press
+Ctrl+V to paste and Ctrl+Enter to load it into the live game. The loader restores
+cards using the villain's real card definitions and recalculates legal actions;
+`legal_actions` in the input is ignored. Optional per-action `used_this_turn`
+values default to false. Use Escape to close the input without changing the game.
+
+Useful AI test positions already in `engine/UI/example_screenshots.json`:
+
+- `early_game_ready_to_move`: opening hand and no board pressure; test whether the
+  AI chooses a useful destination and starts gathering Power.
+- `mid_game_performing_action`: heroes and allies are on the board; test action
+  selection, card play, and whether the AI handles a covered action space.
+- For a near-win evaluation, copy the mid-game fixture and raise the active
+  player's `power` to 19. Test whether the AI prioritizes Power gain and avoids
+  actions that delay reaching Prince John's 20-Power objective.
+
+The mid-game fixture's stage is accepted as `ACTIONS` even though older fixtures
+call it `PERFORMING_ACTION`; `BEFORE_MOVE` is likewise accepted as `MOVING`.
