@@ -7,6 +7,10 @@ My attempt at making a Single / Multiplayer version of Ravensburger's Disney Vil
 - TO RUN: python -m engine.UI.render --window
 - Arrow keys to switch between example positions
 
+Select **Play back a log** from the main menu (or press `4`) to browse saved AI
+matches in `match_logs`. Select a `.txt` log with the mouse or arrow keys, then
+use Previous/Next or the left/right arrows to page through it. Escape backs out.
+
 The playable window also has an **Input State** button. Paste either a snapshot
 object or a fixture object from `engine/UI/example_screenshots.json`, then press
 Ctrl+V to paste and Ctrl+Enter to load it into the live game. The loader restores

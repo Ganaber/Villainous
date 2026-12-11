@@ -48,6 +48,7 @@ MODE_HUMAN_VS_HUMAN = "human_vs_human"
 MODE_HUMAN_VS_AI = "human_vs_ai"
 MODE_AI_VS_AI = "ai_vs_ai"
 MODE_TRAINING = "training"
+MODE_LOG_PLAYBACK = "log_playback"
 
 MENU_OPTIONS = [
     ("Human vs Human", MODE_HUMAN_VS_HUMAN),
@@ -120,6 +121,12 @@ def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
     while True:
         width, height = screen.get_size()
         screen.fill(BACKGROUND_COLOR)
+        playback_rect = pygame.Rect(
+            width // 2 - 190,
+            height // 2 + 5 * 44,
+            380,
+            44,
+        )
 
         title = title_font.render("VILLAINOUS", True, (255, 198, 66))
         screen.blit(title, ((width - title.get_width()) // 2, height // 4))
@@ -137,13 +144,21 @@ def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
             training_text,
             ((width - training_text.get_width()) // 2, height // 2 + 4 * 44),
         )
+        pygame.draw.rect(screen, (28, 31, 43), playback_rect, border_radius=6)
+        pygame.draw.rect(screen, (255, 198, 66), playback_rect, width=2, border_radius=6)
+        playback_text = option_font.render("Play back a log", True, (240, 240, 248))
+        screen.blit(playback_text, playback_text.get_rect(center=playback_rect.center))
 
         if notice:
             note = small_font.render(notice, True, (230, 120, 120))
             screen.blit(note, ((width - note.get_width()) // 2, height - 90))
 
-        footer = small_font.render("0 training   1-3 select   ESC quit", True, (150, 154, 168))
-        screen.blit(footer, ((width - footer.get_width()) // 2, height - 50))
+        footer = small_font.render(
+            "0 training   1-3 select   4 logs   ESC quit",
+            True,
+            (150, 154, 168),
+        )
+        screen.blit(footer, ((width - footer.get_width()) // 2, height - 28))
         pygame.display.flip()
 
         for event in pygame.event.get():
@@ -156,6 +171,215 @@ def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
                     return MENU_OPTIONS[event.key - pygame.K_1][1]
                 if event.key == pygame.K_0:
                     return MODE_TRAINING
+                if event.key == pygame.K_4:
+                    return MODE_LOG_PLAYBACK
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if playback_rect.collidepoint(event.pos):
+                    return MODE_LOG_PLAYBACK
+        clock.tick(30)
+
+
+def _match_log_files(directory: Path) -> list[Path]:
+    if not directory.exists():
+        return []
+    return sorted(
+        (path for path in directory.iterdir() if path.is_file() and path.suffix.lower() == ".txt"),
+        key=lambda path: path.name,
+        reverse=True,
+    )
+
+
+def _fit_menu_label(label: str, font, max_width: int) -> str:
+    if font.size(label)[0] <= max_width:
+        return label
+    while label and font.size(label + "...")[0] > max_width:
+        label = label[:-1]
+    return label.rstrip() + "..."
+
+
+def _wrap_log_lines(lines: list[str], font, max_width: int) -> list[str]:
+    columns = max(1, max_width // max(1, font.size("M")[0]))
+    wrapped = []
+    for line in lines:
+        wrapped.extend(textwrap.wrap(line, width=columns) or [""])
+    return wrapped
+
+
+def _view_match_log(screen: pygame.Surface, clock: pygame.time.Clock, path: Path) -> bool:
+    try:
+        log_lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return _show_log_error(screen, clock, f"Could not read {path.name}: {exc}")
+
+    font = pygame.font.SysFont("consolas", 18)
+    small_font = pygame.font.SysFont("consolas", 16)
+    title_font = pygame.font.SysFont("consolas", 30, bold=True)
+    page = 0
+    while True:
+        width, height = screen.get_size()
+        line_height = 24
+        page_size = max(1, (height - 190) // line_height)
+        wrapped = _wrap_log_lines(log_lines, font, width - 48)
+        page_count = max(1, (len(wrapped) + page_size - 1) // page_size)
+        page = min(page, page_count - 1)
+
+        screen.fill(BACKGROUND_COLOR)
+        title = title_font.render(
+            _fit_menu_label(path.name, title_font, width - 48),
+            True,
+            (255, 198, 66),
+        )
+        screen.blit(title, (24, 18))
+        first_line = page * page_size
+        visible_lines = wrapped[first_line:first_line + page_size]
+        for row, line in enumerate(visible_lines):
+            screen.blit(font.render(line, True, (230, 232, 240)), (24, 82 + row * line_height))
+
+        back_rect = pygame.Rect(16, height - 58, 160, 40)
+        previous_rect = pygame.Rect(width // 2 - 170, height - 58, 150, 40)
+        next_rect = pygame.Rect(width // 2 + 20, height - 58, 150, 40)
+        page_info = (
+            f"Page {page + 1}/{page_count}  "
+            f"Lines {first_line + 1}-{min(first_line + len(visible_lines), len(wrapped))}"
+            f"/{len(wrapped)}"
+        )
+        info = small_font.render(page_info, True, (150, 154, 168))
+        screen.blit(info, ((width - info.get_width()) // 2, height - 82))
+        for rect, label, enabled in (
+            (back_rect, "Back to logs", True),
+            (previous_rect, "Previous", page > 0),
+            (next_rect, "Next", page + 1 < page_count),
+        ):
+            pygame.draw.rect(screen, (28, 31, 43), rect, border_radius=5)
+            pygame.draw.rect(
+                screen,
+                (255, 198, 66) if enabled else (70, 74, 92),
+                rect,
+                width=2,
+                border_radius=5,
+            )
+            text = small_font.render(label, True, (240, 240, 248) if enabled else (120, 124, 138))
+            screen.blit(text, text.get_rect(center=rect.center))
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    return True
+                if event.key in (pygame.K_LEFT, pygame.K_PAGEUP):
+                    page = max(0, page - 1)
+                elif event.key in (pygame.K_RIGHT, pygame.K_PAGEDOWN):
+                    page = min(page_count - 1, page + 1)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if back_rect.collidepoint(event.pos):
+                    return True
+                if previous_rect.collidepoint(event.pos):
+                    page = max(0, page - 1)
+                elif next_rect.collidepoint(event.pos):
+                    page = min(page_count - 1, page + 1)
+        clock.tick(30)
+
+
+def _show_log_error(screen: pygame.Surface, clock: pygame.time.Clock, message: str) -> bool:
+    font = pygame.font.SysFont("consolas", 20)
+    while True:
+        screen.fill(BACKGROUND_COLOR)
+        error = font.render(message, True, (230, 120, 120))
+        screen.blit(error, error.get_rect(center=(screen.get_width() // 2, screen.get_height() // 2)))
+        hint = font.render("Press any key or click to return to the log list.", True, (180, 184, 198))
+        screen.blit(hint, hint.get_rect(center=(screen.get_width() // 2, screen.get_height() // 2 + 36)))
+        pygame.display.flip()
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+            if event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+                return True
+        clock.tick(30)
+
+
+def run_log_playback(
+    screen: pygame.Surface,
+    clock: pygame.time.Clock,
+    directory: Path = Path("match_logs"),
+) -> bool:
+    """Browse and page through saved match logs; return False when quitting."""
+    font = pygame.font.SysFont("consolas", 22)
+    small_font = pygame.font.SysFont("consolas", 17)
+    selected = 0
+    while True:
+        try:
+            log_files = _match_log_files(directory)
+        except OSError as exc:
+            return _show_log_error(screen, clock, f"Could not list logs: {exc}")
+        if log_files:
+            selected = min(selected, len(log_files) - 1)
+
+        width, height = screen.get_size()
+        screen.fill(BACKGROUND_COLOR)
+        title = pygame.font.SysFont("consolas", 42, bold=True).render(
+            "PLAY BACK A LOG", True, (255, 198, 66),
+        )
+        screen.blit(title, title.get_rect(center=(width // 2, 70)))
+        list_top = 124
+        back_rect = pygame.Rect(16, height - 58, 160, 40)
+        visible_count = max(1, (height - 220) // 48)
+        scroll = min(max(0, selected - visible_count + 1), max(0, len(log_files) - visible_count))
+        row_rects = []
+        if log_files:
+            for row, path in enumerate(log_files[scroll:scroll + visible_count]):
+                index = scroll + row
+                rect = pygame.Rect(width // 2 - 330, list_top + row * 48, 660, 40)
+                row_rects.append((index, rect))
+                active = index == selected
+                pygame.draw.rect(screen, (28, 31, 43), rect, border_radius=5)
+                pygame.draw.rect(
+                    screen,
+                    (255, 198, 66) if active else (70, 74, 92),
+                    rect,
+                    width=2,
+                    border_radius=5,
+                )
+                label = font.render(_fit_menu_label(path.name, font, rect.width - 24), True, (240, 240, 248))
+                screen.blit(label, (rect.x + 12, rect.centery - label.get_height() // 2))
+            hint_text = f"{selected + 1}/{len(log_files)}   Enter or click to open   Up/Down to select"
+        else:
+            hint_text = f"No .txt logs found in {directory}"
+            empty = font.render(hint_text, True, (180, 184, 198))
+            screen.blit(empty, empty.get_rect(center=(width // 2, height // 2)))
+            hint_text = "Esc or Back to return to the menu"
+        hint = small_font.render(hint_text, True, (150, 154, 168))
+        screen.blit(hint, hint.get_rect(center=(width // 2, height - 88)))
+        pygame.draw.rect(screen, (28, 31, 43), back_rect, border_radius=5)
+        pygame.draw.rect(screen, (255, 198, 66), back_rect, width=2, border_radius=5)
+        back_label = small_font.render("Back to menu", True, (240, 240, 248))
+        screen.blit(back_label, back_label.get_rect(center=back_rect.center))
+        pygame.display.flip()
+
+        selected_path = None
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    return True
+                if log_files and event.key == pygame.K_UP:
+                    selected = (selected - 1) % len(log_files)
+                elif log_files and event.key == pygame.K_DOWN:
+                    selected = (selected + 1) % len(log_files)
+                elif log_files and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    selected_path = log_files[selected]
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if back_rect.collidepoint(event.pos):
+                    return True
+                for index, rect in row_rects:
+                    if rect.collidepoint(event.pos):
+                        selected = index
+                        selected_path = log_files[index]
+                        break
+        if selected_path is not None and not _view_match_log(screen, clock, selected_path):
+            return False
         clock.tick(30)
 
 
@@ -304,7 +528,6 @@ def run_ai_selection(
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
-                pygame.event.post(event)
                 return None
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
@@ -387,6 +610,15 @@ def main() -> None:
     if mode is None:
         pygame.quit()
         return
+
+    while mode == MODE_LOG_PLAYBACK:
+        if not run_log_playback(screen, clock):
+            pygame.quit()
+            return
+        mode = run_menu(screen, clock)
+        if mode is None:
+            pygame.quit()
+            return
 
     if mode == MODE_TRAINING:
         # Training runs headless in the terminal; close the pygame window first.
