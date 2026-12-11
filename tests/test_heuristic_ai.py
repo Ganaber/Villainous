@@ -3,14 +3,29 @@ import unittest
 from pathlib import Path
 
 from engine.actions.common import gain_power, pending
-from engine.ai.heuristic import HeuristicAI
+from engine.ai.heuristic import (
+    STALENESS_CAP,
+    STALENESS_DISCARD_BONUS_CAP,
+    HeuristicAI,
+)
 from engine.choices import ChoiceContext, ChoicePurpose
-from engine.constants import GAIN_POWER, HERO, PLAY_CARD
+from engine.constants import DISCARD, GAIN_POWER, HERO, PLAY_CARD
 from engine.game_state import GameState
 from engine.player import Player
 from engine.token import Token
+from engine.turn_state import TurnState
 from engine.villains.prince_john import const
 from engine.villains.prince_john.prince_john import PrinceJohn
+from main import MODE_AI_VS_AI, start_game
+from engine.ai.training import (
+    choose_updated_weight,
+    flatten_fields,
+    load_weights,
+    perturb_weight,
+    run_heuristic_test,
+    write_heuristic_test_report,
+)
+from engine.ai.match_logger import AIMatchLogger
 
 
 def make_player() -> Player:
@@ -33,6 +48,101 @@ def find_card(player: Player, name: str):
 
 
 class HeuristicAITests(unittest.TestCase):
+    def test_match_logger_writes_start_and_turn(self):
+        player = make_player()
+        other = make_player()
+        other.username = "Player 2"
+        game = GameState([player, other])
+        game.setup(starting_power=0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            logger = AIMatchLogger(game, Path(directory))
+            before = logger.snapshot(game, player)
+            player.gain_power(2)
+            before_event_count = len(game.event_log)
+            logger.log_turn(
+                game,
+                player,
+                before,
+                before_event_count,
+            )
+            logger.finish(game)
+            report = logger.path.read_text(encoding="utf-8")
+
+        self.assertIn("Start:", report)
+        self.assertIn("Gained 2 Power", report)
+        self.assertIn("End Power: 2", report)
+
+    def test_ai_vs_ai_selection_preserves_separate_controllers(self):
+        game = start_game(
+            MODE_AI_VS_AI,
+            chooser=None,
+            ai_selection=("heuristic", "random_action", 1.5),
+        )
+
+        self.assertEqual(type(game.players[0].controller).__name__, "HeuristicAI")
+        self.assertEqual(type(game.players[1].controller).__name__, "RandomActionAI")
+        self.assertIn("[Heuristic AI]", game.players[0].username)
+        self.assertIn("[Random Action AI]", game.players[1].username)
+
+    def test_heuristic_vs_random_smoke_and_report(self):
+        weights = load_weights()
+        result = run_heuristic_test(
+            weights,
+            requested_matches=1,
+            seed=1,
+        )
+
+        self.assertEqual(result.requested_matches, 1)
+        self.assertEqual(
+            result.heuristic_wins + result.random_wins + result.draws,
+            2,
+        )
+        self.assertEqual(result.exceptions, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            report = write_heuristic_test_report(
+                weights,
+                result,
+                Path(directory),
+            )
+            report_text = report.read_text(encoding="utf-8")
+
+        self.assertIn("Heuristic AI vs Random AI Test Report", report_text)
+        self.assertIn("Heuristic win rate", report_text)
+        self.assertIn("Random win rate", report_text)
+
+    def test_training_helpers_flatten_weights_and_perturb(self):
+        weights = load_weights()
+        fields = flatten_fields(weights)
+
+        self.assertGreater(len(fields), 20)
+        self.assertEqual(perturb_weight(5.0, 1.2), 6.0)
+        self.assertEqual(perturb_weight(5.0, 0.8), 4.0)
+        self.assertEqual(perturb_weight(0.0, 1.2), 0.0)
+
+    def test_training_decision_increases_or_decreases_weight(self):
+        self.assertEqual(
+            choose_updated_weight(
+                5.0,
+                champion_high_wins=2,
+                champion_low_wins=2,
+                variant_high_wins=8,
+                variant_low_wins=8,
+            ),
+            6.0,
+        )
+        self.assertEqual(
+            choose_updated_weight(
+                5.0,
+                champion_high_wins=8,
+                champion_low_wins=8,
+                variant_high_wins=2,
+                variant_low_wins=2,
+            ),
+            4.0,
+        )
+
     def test_play_choice_prefers_higher_value_card(self):
         player = make_player()
         ai = HeuristicAI(seed=1)
@@ -515,6 +625,91 @@ class HeuristicAITests(unittest.TestCase):
             ai.villain_card_values[const.GREED],
         )
         self.assertEqual(reloaded.tuning["card_cost_penalty"], 1.25)
+
+    def test_hand_cards_age_at_start_of_turn(self):
+        player = make_player()
+        other = make_player()
+        other.username = "Player 2"
+        game = GameState([player, other])
+        game.setup(starting_power=0)
+
+        self.assertTrue(all(card.turns_in_hand == 0 for card in player.hand))
+
+        game.turn_stage = TurnState.BEFORE_GAME
+        game.advance_turn_stage()  # -> P1 START_OF_TURN
+
+        self.assertTrue(all(card.turns_in_hand == 1 for card in player.hand))
+
+    def test_drawn_cards_reset_staleness(self):
+        player = make_player()
+        player.setup(starting_power=0)
+        for card in player.hand:
+            card.turns_in_hand = 9
+
+        player.hand.clear()
+        drawn = player.draw_cards(2)
+
+        self.assertTrue(all(card.turns_in_hand == 0 for card in drawn))
+
+    def test_staleness_discount_grows_then_caps(self):
+        ai = HeuristicAI(seed=1)
+        card = find_card(make_player(), const.GREED)
+
+        card.turns_in_hand = 0
+        fresh = ai._staleness_discount(card, 10.0)
+        card.turns_in_hand = 5
+        aged = ai._staleness_discount(card, 10.0)
+        card.turns_in_hand = 100
+        ancient = ai._staleness_discount(card, 10.0)
+
+        self.assertEqual(fresh, 0.0)
+        self.assertGreater(aged, fresh)
+        self.assertLessEqual(ancient, 10.0 * STALENESS_CAP)
+
+    def test_stale_high_value_card_is_discarded_over_fresh_low_value(self):
+        player = make_player()
+        player.setup(starting_power=0)
+        ai = HeuristicAI(seed=1)
+        greed = find_card(player, const.GREED)
+        cowardice = find_card(player, const.COWARDICE)
+
+        # Fresh: the cheaper card is discarded.
+        greed.turns_in_hand = 0
+        cowardice.turns_in_hand = 0
+        chosen = ai._choose_discards([greed, cowardice], 1, 1, player)
+        self.assertEqual(chosen, [cowardice])
+
+        # Greed held long enough: it becomes the discard instead.
+        greed.turns_in_hand = 20
+        chosen = ai._choose_discards([greed, cowardice], 1, 1, player)
+        self.assertEqual(chosen, [greed])
+
+    def test_discard_action_score_rises_with_staleness_but_caps(self):
+        player = make_player()
+        player.setup(starting_power=0)
+        other = make_player()
+        other.username = "Player 2"
+        game = GameState([player, other])
+        game.setup(starting_power=0)
+        ai = HeuristicAI(seed=1)
+        discard = pending("Discard a Card", DISCARD)
+
+        for card in player.hand:
+            card.turns_in_hand = 0
+        fresh = ai.score_action(game, discard)
+
+        for card in player.hand:
+            card.turns_in_hand = 5
+        aged = ai.score_action(game, discard)
+
+        for card in player.hand:
+            card.turns_in_hand = 100
+        ancient = ai.score_action(game, discard)
+
+        self.assertGreater(aged, fresh)
+        self.assertLessEqual(ancient - fresh, STALENESS_DISCARD_BONUS_CAP + 1e-9)
+        # A nudge, not a takeover: the bonus stays a small fraction of the score.
+        self.assertLess(ancient - fresh, fresh * 0.25)
 
 
 if __name__ == "__main__":

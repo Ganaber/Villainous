@@ -124,6 +124,9 @@ class GameState:
             player = self.get_current_player()
             player.has_moved = False
             player.condition_played = False
+            # Age every card in hand so the AI can prefer discarding stale cards.
+            for card in player.hand:
+                card.turns_in_hand += 1
             for location in player.board.locations:
                 for action in location.top_actions + location.bottom_actions:
                     action.reset()
@@ -227,49 +230,57 @@ class GameState:
         """Condition cards in ``player``'s hand that may be played right now.
 
         Conditions are reactions played on an opponent's turn, so they are only
-        offered while it is NOT ``player``'s turn, and only one may be played per
-        opponent turn.
+        offered while it is NOT ``player``'s turn. Any number may be played in
+        the same window (each card is played once).
         """
-        if player is self.get_current_player() or player.condition_played:
+        if player is self.get_current_player():
             return []
         return [card for card in player.hand
                 if getattr(card, "type", "") == CONDITION
                 and card.is_playable(self, player)]
 
     def offer_conditions(self, at_end: bool = False) -> str | None:
-        """Let opponents play a condition card (they react on someone else's turn).
+        """Let opponents play condition cards (they react on someone else's turn).
 
         Each non-active player is asked (via their own chooser) whether to play a
-        condition; only one per opponent turn. ``playable_conditions`` re-checks
-        the trigger, so an invalid condition is not offered. Returns a status
-        message if a condition was played, else None.
+        condition, and is re-asked until they decline or have nothing playable,
+        so multiple conditions can be played in the same window.
+        ``playable_conditions`` re-checks the trigger, so an invalid condition is
+        not offered. Returns a status message if a condition was played, else None.
         """
         from engine.effects import common as effects
 
         current = self.get_current_player()
         when = "end of the turn" if at_end else "now"
+        status = None
         for player in self.players:
             if player is current:
                 continue
-            options = self.playable_conditions(player)
-            if not options:
-                continue
-            chooser = self._chooser_for(player)
-            try:
-                choice = chooser.choose(f"{player.username}: play a condition ({when})?",
-                                        options + [None])
-            except ChoiceCancelled:
-                continue
-            if choice is None:
-                continue
-            try:
-                effects.play_card(card=choice, player=player).execute(self)
-                player.condition_played = True
-                self.log(f"{player.username} played {choice.name}.")
-                return f"{player.username} played {choice.name}."
-            except Exception as exc:  # keep the game alive on a bad play
-                return f"Error: {exc}"
-        return None
+            while True:
+                options = self.playable_conditions(player)
+                if not options:
+                    break
+                chooser = self._chooser_for(player)
+                try:
+                    choice = chooser.choose(
+                        f"{player.username}: play a condition ({when})?",
+                        options + [None],
+                    )
+                except ChoiceCancelled:
+                    break
+                if choice is None:
+                    break
+                try:
+                    effects.play_card(card=choice, player=player).execute(self)
+                    self.log(f"{player.username} played {choice.name}.")
+                    status = f"{player.username} played {choice.name}."
+                except Exception as exc:  # keep the game alive on a bad play
+                    status = f"Error: {exc}"
+                    break
+                if choice in player.hand:
+                    # The card was not consumed; stop to avoid an infinite loop.
+                    break
+        return status
 
     # ===== Event log =====
     def log(self, message: str) -> None:

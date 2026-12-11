@@ -190,6 +190,7 @@ def draw_cards(amount: int = 1, player: PlayerRef = None) -> Effect:
 
 def add_card_to_hand(card: Card, player: PlayerRef = None) -> Effect:
     def do_effect(game_state: "GameState") -> None:
+        card.turns_in_hand = 0  # added to hand: staleness clock restarts
         _player(player, game_state).hand.append(card)
 
     return Effect(name="Add card to hand", function=do_effect,

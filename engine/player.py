@@ -49,6 +49,8 @@ class Player:
 
     def draw_cards(self, amount: int = 1) -> list[Card]:
         drawn_cards = self.villain_deck.draw(amount)
+        for card in drawn_cards:
+            card.turns_in_hand = 0  # freshly drawn: staleness clock restarts
         self.hand.extend(drawn_cards)
         return drawn_cards
 

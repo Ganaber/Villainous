@@ -7,6 +7,7 @@ the snapshot bridge every frame, and drives the turn with the keyboard.
 
 Start menu
     1-3     pick a mode (Human vs Human, Human vs AI, AI vs AI)
+    0       training (closes the window and runs headless in the terminal)
 
 Controls
     SPACE   advance the turn stage (start -> move -> actions -> draw -> end)
@@ -19,9 +20,13 @@ Human players use InteractiveChooser; AI players use an AI from engine.ai.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pygame
 
-from engine.ai.registry import make_ai
+from engine.ai.registry import ai_choice_label, available_ai_choices, make_ai
+from engine.ai.match_logger import AIMatchLogger
+from engine.ai.training import run_training
 from engine.choices import ChoiceCancelled
 from engine.game_state import GameState
 from engine.player import Player
@@ -39,6 +44,7 @@ BACKGROUND_COLOR = (10, 11, 16)
 MODE_HUMAN_VS_HUMAN = "human_vs_human"
 MODE_HUMAN_VS_AI = "human_vs_ai"
 MODE_AI_VS_AI = "ai_vs_ai"
+MODE_TRAINING = "training"
 
 MENU_OPTIONS = [
     ("Human vs Human", MODE_HUMAN_VS_HUMAN),
@@ -50,6 +56,14 @@ MENU_OPTIONS = [
 def make_player(username: str) -> Player:
     villain = PrinceJohn()
     return Player(username, villain, villain.get_villain_deck(), villain.get_fate_deck(), villain.get_board())
+
+
+def set_ai_player_name(player: Player, ai) -> None:
+    """Append the AI's display name (and weights file, if any) to the player."""
+    player.username = f"{player.username} [{ai.name}]"
+    weights_path = getattr(ai, "weights_path", None)
+    if weights_path is not None:
+        player.username += f" ({Path(weights_path).stem})"
 
 
 def new_game() -> GameState:
@@ -111,11 +125,21 @@ def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
             text = option_font.render(f"{i}.  {label}", True, (240, 240, 248))
             screen.blit(text, ((width - text.get_width()) // 2, height // 2 + i * 44))
 
+        training_text = option_font.render(
+            "0.  Training",
+            True,
+            (240, 240, 248),
+        )
+        screen.blit(
+            training_text,
+            ((width - training_text.get_width()) // 2, height // 2 + 4 * 44),
+        )
+
         if notice:
             note = small_font.render(notice, True, (230, 120, 120))
             screen.blit(note, ((width - note.get_width()) // 2, height - 90))
 
-        footer = small_font.render("1-3 select   ESC quit", True, (150, 154, 168))
+        footer = small_font.render("0 training   1-3 select   ESC quit", True, (150, 154, 168))
         screen.blit(footer, ((width - footer.get_width()) // 2, height - 50))
         pygame.display.flip()
 
@@ -127,6 +151,225 @@ def run_menu(screen: pygame.Surface, clock: pygame.time.Clock) -> str | None:
                     return None
                 if pygame.K_1 <= event.key <= pygame.K_3:
                     return MENU_OPTIONS[event.key - pygame.K_1][1]
+                if event.key == pygame.K_0:
+                    return MODE_TRAINING
+        clock.tick(30)
+
+
+def run_ai_selection(
+    screen: pygame.Surface,
+    clock: pygame.time.Clock,
+    default_keys: tuple[str, str] = ("random_action", "random_action"),
+    default_delay: float = 0.0,
+    single: bool = False,
+) -> tuple[str, str, float, bool] | None:
+    """Select registry keys for the AI player(s).
+
+    ``single`` shows one selector (Human vs AI: P2 is the AI); otherwise two
+    (AI vs AI: P1 and P2).
+    """
+    ai_keys = available_ai_choices()
+    selected = [list(ai_keys).index(key) if key in ai_keys else 0 for key in default_keys]
+    open_dropdown: int | None = None
+    turn_delay = default_delay
+    enable_logging = False
+    title_font = pygame.font.SysFont("consolas", 42, bold=True)
+    label_font = pygame.font.SysFont("consolas", 24)
+    option_font = pygame.font.SysFont("consolas", 20)
+
+    while True:
+        width, height = screen.get_size()
+        screen.fill(BACKGROUND_COLOR)
+
+        title = title_font.render(
+            "HUMAN VS AI" if single else "AI VS AI",
+            True,
+            (255, 198, 66),
+        )
+        screen.blit(title, ((width - title.get_width()) // 2, 110))
+
+        box_width = 320
+        box_height = 48
+        box_y = height // 2 - 90
+        p1_rect = pygame.Rect((width // 2 - box_width - 25), box_y, box_width, box_height)
+        p2_rect = pygame.Rect((width // 2 + 25), box_y, box_width, box_height)
+
+        for player_index, rect in enumerate((p1_rect, p2_rect)):
+            pygame.draw.rect(screen, (28, 31, 43), rect, border_radius=6)
+            pygame.draw.rect(screen, (90, 95, 115), rect, width=2, border_radius=6)
+            if single and player_index == 0:
+                label = label_font.render("P1: Human", True, (240, 240, 248))
+                screen.blit(label, (rect.x + 16, rect.y + 11))
+                continue
+            label = label_font.render(
+                f"P{player_index + 1}: {ai_choice_label(ai_keys[selected[player_index]])}",
+                True,
+                (240, 240, 248),
+            )
+            screen.blit(label, (rect.x + 16, rect.y + 11))
+            arrow = option_font.render("v", True, (150, 154, 168))
+            screen.blit(arrow, (rect.right - 28, rect.y + 12))
+
+            if open_dropdown == player_index:
+                option_rects = []
+                for option_index, ai_key in enumerate(ai_keys):
+                    option_rect = pygame.Rect(
+                        rect.x,
+                        rect.bottom + option_index * box_height,
+                        box_width,
+                        box_height,
+                    )
+                    option_rects.append(option_rect)
+                    pygame.draw.rect(screen, (28, 31, 43), option_rect)
+                    pygame.draw.rect(
+                        screen,
+                        (255, 198, 66)
+                        if option_index == selected[player_index]
+                        else (90, 95, 115),
+                        option_rect,
+                        width=2,
+                    )
+                    option_text = option_font.render(
+                        ai_choice_label(ai_key),
+                        True,
+                        (240, 240, 248),
+                    )
+                    screen.blit(option_text, (option_rect.x + 16, option_rect.y + 13))
+
+        delay_rect = pygame.Rect(width // 2 - 170, box_y + 150, 340, 48)
+        pygame.draw.rect(screen, (28, 31, 43), delay_rect, border_radius=6)
+        pygame.draw.rect(screen, (90, 95, 115), delay_rect, width=2, border_radius=6)
+        minus_rect = pygame.Rect(delay_rect.x + 8, delay_rect.y + 8, 32, 32)
+        plus_rect = pygame.Rect(delay_rect.right - 40, delay_rect.y + 8, 32, 32)
+        pygame.draw.rect(screen, (90, 95, 115), minus_rect, border_radius=4)
+        pygame.draw.rect(screen, (90, 95, 115), plus_rect, border_radius=4)
+        minus_text = option_font.render("-", True, (240, 240, 248))
+        plus_text = option_font.render("+", True, (240, 240, 248))
+        screen.blit(minus_text, (minus_rect.centerx - 5, minus_rect.centery - 12))
+        screen.blit(plus_text, (plus_rect.centerx - 5, plus_rect.centery - 12))
+        delay_text = label_font.render(
+            f"Turn delay: {turn_delay:.1f}s",
+            True,
+            (240, 240, 248),
+        )
+        screen.blit(
+            delay_text,
+            (delay_rect.centerx - delay_text.get_width() // 2,
+             delay_rect.centery - delay_text.get_height() // 2),
+        )
+
+        logging_rect = pygame.Rect(width // 2 - 170, box_y + 210, 340, 48)
+        pygame.draw.rect(screen, (28, 31, 43), logging_rect, border_radius=6)
+        pygame.draw.rect(screen, (90, 95, 115), logging_rect, width=2, border_radius=6)
+        logging_checkbox = pygame.Rect(
+            logging_rect.x + 12,
+            logging_rect.y + 12,
+            24,
+            24,
+        )
+        pygame.draw.rect(
+            screen,
+            (255, 198, 66) if enable_logging else (28, 31, 43),
+            logging_checkbox,
+            border_radius=4,
+        )
+        pygame.draw.rect(
+            screen,
+            (255, 198, 66),
+            logging_checkbox,
+            width=2,
+            border_radius=4,
+        )
+        logging_text = label_font.render(
+            "Log match",
+            True,
+            (240, 240, 248),
+        )
+        screen.blit(
+            logging_text,
+            (logging_checkbox.right + 12,
+             logging_rect.centery - logging_text.get_height() // 2),
+        )
+
+        footer = label_font.render(
+            "ENTER start   ESC back",
+            True,
+            (150, 154, 168),
+        )
+        screen.blit(footer, ((width - footer.get_width()) // 2, height - 60))
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    if open_dropdown is not None:
+                        open_dropdown = None
+                    else:
+                        return None
+                elif event.key == pygame.K_RETURN:
+                    if open_dropdown is not None:
+                        open_dropdown = None
+                    else:
+                        if single:
+                            key = ai_keys[selected[1]]
+                            return (key, key, turn_delay, enable_logging)
+                        return (
+                            ai_keys[selected[0]],
+                            ai_keys[selected[1]],
+                            turn_delay,
+                            enable_logging,
+                        )
+                elif event.key == pygame.K_TAB:
+                    if single:
+                        open_dropdown = 1 if open_dropdown != 1 else None
+                    else:
+                        open_dropdown = 0 if open_dropdown != 0 else 1
+                elif open_dropdown is not None and event.key in (
+                    pygame.K_UP,
+                    pygame.K_LEFT,
+                ):
+                    selected[open_dropdown] = (
+                        selected[open_dropdown] - 1
+                    ) % len(ai_keys)
+                elif open_dropdown is not None and event.key in (
+                    pygame.K_DOWN,
+                    pygame.K_RIGHT,
+                ):
+                    selected[open_dropdown] = (
+                        selected[open_dropdown] + 1
+                    ) % len(ai_keys)
+                elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                    turn_delay = max(0.0, turn_delay - 0.5)
+                elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+                    turn_delay = min(30.0, turn_delay + 0.5)
+                elif event.key in (pygame.K_l, pygame.K_SPACE):
+                    enable_logging = not enable_logging
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if p1_rect.collidepoint(event.pos) and not single:
+                    open_dropdown = 0 if open_dropdown != 0 else None
+                elif p2_rect.collidepoint(event.pos):
+                    open_dropdown = 1 if open_dropdown != 1 else None
+                elif minus_rect.collidepoint(event.pos):
+                    turn_delay = max(0.0, turn_delay - 0.5)
+                elif plus_rect.collidepoint(event.pos):
+                    turn_delay = min(30.0, turn_delay + 0.5)
+                elif logging_rect.collidepoint(event.pos):
+                    enable_logging = not enable_logging
+                elif open_dropdown is not None:
+                    rect = p1_rect if open_dropdown == 0 else p2_rect
+                    for option_index, _ai_key in enumerate(ai_keys):
+                        option_rect = pygame.Rect(
+                            rect.x,
+                            rect.bottom + option_index * box_height,
+                            box_width,
+                            box_height,
+                        )
+                        if option_rect.collidepoint(event.pos):
+                            selected[open_dropdown] = option_index
+                            open_dropdown = None
+                            break
         clock.tick(30)
 
 
@@ -141,11 +384,40 @@ def main() -> None:
         pygame.quit()
         return
 
-    run_game(screen, clock, mode)
+    if mode == MODE_TRAINING:
+        # Training runs headless in the terminal; close the pygame window first.
+        pygame.quit()
+        report_path = run_training()
+        if report_path is not None:
+            print(f"Training complete. Report: {report_path}")
+        return
+
+    ai_selection = ("random_action", "random_action", 0.0, False)
+    if mode == MODE_AI_VS_AI:
+        ai_selection = run_ai_selection(screen, clock)
+        if ai_selection is None:
+            pygame.quit()
+            return
+    elif mode == MODE_HUMAN_VS_AI:
+        ai_selection = run_ai_selection(screen, clock, single=True)
+        if ai_selection is None:
+            pygame.quit()
+            return
+
+    run_game(screen, clock, mode, ai_selection)
     pygame.quit()
 
 
-def start_game(mode: str, chooser) -> GameState:
+def start_game(
+    mode: str,
+    chooser,
+    ai_selection: tuple[str, str, float, bool] = (
+        "random_action",
+        "random_action",
+        0.0,
+        False,
+    ),
+) -> GameState:
     """Build a fresh game for ``mode`` and assign the AI controllers it needs.
 
     Used both for the initial game and for restarts, so pressing R replays the
@@ -155,17 +427,31 @@ def start_game(mode: str, chooser) -> GameState:
     game.set_chooser(chooser)
 
     # Assign AI controllers per mode (player 1 is index 0, player 2 is index 1).
-    ai_players = {
-        MODE_HUMAN_VS_HUMAN: set(),
-        MODE_HUMAN_VS_AI: {1},
-        MODE_AI_VS_AI: {0, 1},
-    }[mode]
-    for index in ai_players:
-        game.set_controller(game.players[index], make_ai("random_action"))
+    if mode == MODE_AI_VS_AI:
+        p1_ai = make_ai(ai_selection[0])
+        p2_ai = make_ai(ai_selection[1])
+        set_ai_player_name(game.players[0], p1_ai)
+        set_ai_player_name(game.players[1], p2_ai)
+        game.set_controller(game.players[0], p1_ai)
+        game.set_controller(game.players[1], p2_ai)
+    elif mode == MODE_HUMAN_VS_AI:
+        ai = make_ai(ai_selection[1])
+        set_ai_player_name(game.players[1], ai)
+        game.set_controller(game.players[1], ai)
     return game
 
 
-def run_game(screen: pygame.Surface, clock: pygame.time.Clock, mode: str) -> None:
+def run_game(
+    screen: pygame.Surface,
+    clock: pygame.time.Clock,
+    mode: str,
+    ai_selection: tuple[str, str, float, bool] = (
+        "random_action",
+        "random_action",
+        0.0,
+        False,
+    ),
+) -> None:
     renderer = Renderer(load_layout())
 
     def render_now() -> pygame.Surface:
@@ -173,16 +459,67 @@ def run_game(screen: pygame.Surface, clock: pygame.time.Clock, mode: str) -> Non
         return scaled(renderer.render({"snapshot": snapshot}), screen.get_size())
 
     chooser = InteractiveChooser(screen, render_now)
-    game = start_game(mode, chooser)
+    game = start_game(mode, chooser, ai_selection)
+    logging_enabled = len(ai_selection) >= 4 and ai_selection[3]
+    match_logger = AIMatchLogger(game) if logging_enabled else None
+    match_logger_finished = False
 
     status = "SPACE to advance the turn."
     confirm_end = False  # SPACE must be pressed twice to end the turn
+    last_ai_turn_ms = pygame.time.get_ticks()
+    turn_delay_ms = int(ai_selection[2] * 1000)
     running = True
     while running:
         # If it's an AI's turn, let it play the whole turn, then continue.
         if game.players[game.current_player_index].controller is not None and not game.is_over():
-            game.players[game.current_player_index].controller.take_turn(game)
-            status = f"{game.get_current_player().username}'s turn."
+            # Always pump events so R/ESC/QUIT work even with no turn delay.
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        running = False
+                    elif event.key == pygame.K_r:
+                        if match_logger is not None:
+                            match_logger.finish(game)
+                        game = start_game(mode, chooser, ai_selection)
+                        if match_logger is not None:
+                            match_logger = AIMatchLogger(game)
+                        match_logger_finished = False
+                        confirm_end = False
+                        status = "New game."
+                        last_ai_turn_ms = pygame.time.get_ticks()
+            if not running:
+                break
+
+            now = pygame.time.get_ticks()
+            if now - last_ai_turn_ms < turn_delay_ms:
+                screen.blit(render_now(), (0, 0))
+                _draw_status(screen, status, [])
+                pygame.display.flip()
+                clock.tick(30)
+                continue
+
+            try:
+                current_player = game.players[game.current_player_index]
+                before = match_logger.snapshot(game, current_player) if match_logger else None
+                before_event_count = len(game.event_log)
+                current_player.controller.take_turn(game)
+                if match_logger is not None:
+                    match_logger.log_turn(
+                        game,
+                        current_player,
+                        before,
+                        before_event_count,
+                    )
+                if game.is_over() and match_logger is not None and not match_logger_finished:
+                    match_logger.finish(game)
+                    match_logger_finished = True
+                status = f"{game.get_current_player().username}'s turn."
+            except Exception as exc:
+                status = f"AI error: {exc}"
+                game.log(status)
+            last_ai_turn_ms = pygame.time.get_ticks()
             continue
 
         snapshot = build_snapshot(game)
@@ -195,7 +532,12 @@ def run_game(screen: pygame.Surface, clock: pygame.time.Clock, mode: str) -> Non
                 if event.key == pygame.K_ESCAPE:
                     running = False
                 elif event.key == pygame.K_r:
-                    game = start_game(mode, chooser)
+                    if match_logger is not None:
+                        match_logger.finish(game)
+                    game = start_game(mode, chooser, ai_selection)
+                    if match_logger is not None:
+                        match_logger = AIMatchLogger(game)
+                    match_logger_finished = False
                     confirm_end = False
                     status = "New game."
                 elif event.key == pygame.K_SPACE:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+from copy import deepcopy
 from collections.abc import Sequence
 from itertools import combinations
 from pathlib import Path
@@ -24,6 +25,13 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 DEFAULT_WEIGHTS_PATH = Path(__file__).with_name("heuristic_weights.json")
 TOTAL_FATE_HEROES = 9  # Number of hero cards in Prince John's fate deck.
+
+# Discard staleness: each turn a card sits in hand lowers its keep value.
+STALENESS_PER_TURN = 0.05   # fraction of value lost per turn held
+STALENESS_CAP = 0.75        # max fraction lost, so very old cards always look discardable
+# Small nudge to seek out discard actions when the hand is going stale.
+STALENESS_DISCARD_BONUS = 0.12      # score bonus per turn the stalest card was held
+STALENESS_DISCARD_BONUS_CAP = 1.2   # keeps the bonus from dominating the decision
 
 _REQUIRED_ACTION_WEIGHTS = (
     constants.GAIN_POWER,
@@ -103,10 +111,19 @@ class HeuristicAI(AI):
 
     name = "Heuristic AI"
 
-    def __init__(self, seed: int | None = None, weights_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        seed: int | None = None,
+        weights_path: str | Path | None = None,
+        weights_override: dict[str, dict[str, float]] | None = None,
+    ) -> None:
         super().__init__(seed)
         self.weights_path = Path(weights_path) if weights_path else DEFAULT_WEIGHTS_PATH
-        weights = _read_weights(self.weights_path)
+        weights = (
+            _validate_weights(deepcopy(weights_override), self.weights_path)
+            if weights_override is not None
+            else _read_weights(self.weights_path)
+        )
         self.villain_card_values = weights["villain_cards"]
         self.fate_card_values = weights["fate_cards"]
         self.action_values = weights["actions"]
@@ -116,12 +133,15 @@ class HeuristicAI(AI):
     def save_weights(self, path: str | Path | None = None) -> None:
         """Write the current mutable weights for reuse by a later AI instance."""
         destination = Path(path) if path is not None else self.weights_path
-        weights = {
-            "villain_cards": self.villain_card_values,
-            "fate_cards": self.fate_card_values,
-            "actions": self.action_values,
-            "tuning": self.tuning,
-        }
+        if destination.exists():
+            with destination.open(encoding="utf-8") as weight_file:
+                weights = json.load(weight_file)
+        else:
+            weights = {}
+        weights["villain_cards"] = self.villain_card_values
+        weights["fate_cards"] = self.fate_card_values
+        weights["actions"] = self.action_values
+        weights["tuning"] = self.tuning
         weights = _validate_weights(weights, destination)
         with destination.open("w", encoding="utf-8") as weight_file:
             json.dump(weights, weight_file, indent=2, sort_keys=True)
@@ -459,7 +479,20 @@ class HeuristicAI(AI):
                 max(0.0, replacement - self._keep_value(card, player))
                 for card in player.hand
             )
-            return self.action_values[constants.DISCARD] + max(0.0, possible_gain)
+            # Small bonus for clearing a stale hand; capped so it stays a nudge.
+            stalest = max(
+                (getattr(card, "turns_in_hand", 0) for card in player.hand),
+                default=0,
+            )
+            staleness_bonus = min(
+                stalest * STALENESS_DISCARD_BONUS,
+                STALENESS_DISCARD_BONUS_CAP,
+            )
+            return (
+                self.action_values[constants.DISCARD]
+                + max(0.0, possible_gain)
+                + staleness_bonus
+            )
 
         # checks if moving the best card to move is worth it
         if intent == constants.MOVE:
@@ -601,7 +634,12 @@ class HeuristicAI(AI):
             raise ChoiceError("Cannot discard the required number of cards")
 
         replacement = self._expected_draw_value(player)
-        ranked = sorted(cards, key=lambda card: self._keep_value(card, player))
+        # Stale cards are cheaper to keep, so they sort first and get discarded.
+        ranked = sorted(
+            cards,
+            key=lambda card: self._keep_value(card, player)
+            - self._staleness_discount(card, self._keep_value(card, player)),
+        )
         # Always satisfy the minimum; discard extra cards only if a draw is better.
         chosen = ranked[:min_count]
 
@@ -610,6 +648,18 @@ class HeuristicAI(AI):
                 break
             chosen.append(card)
         return chosen
+
+    def _staleness_discount(self, card: Card, keep_value: float) -> float:
+        """How much less a card is worth the longer it has sat in hand.
+
+        A fraction of the card's own value, so expensive cards lose more in
+        absolute terms. Grows linearly with turns held, then hard-caps so a very
+        old card is always a discard candidate. The cap is generous because AI
+        games run far longer than the ~100-turn human ceiling.
+        """
+        turns = getattr(card, "turns_in_hand", 0)
+        fraction = min(turns * STALENESS_PER_TURN, STALENESS_CAP)
+        return keep_value * fraction
 
     # choosing which allies to use in a vanquish
     def _choose_vanquish_allies(self, prompt: str, options: Sequence[Card], min_count: int, max_count: int | None, context: ChoiceContext) -> list[Card]:

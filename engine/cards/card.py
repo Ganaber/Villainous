@@ -54,6 +54,8 @@ class Card(GameObject):
         self.stored_power: int = 0                      # power attached to a hero (Steal from the Rich)
         self.attached_items: list[Card] = []
         self.moved_this_turn: bool = False              # a card may move itself once per turn
+        # Turns this card has sat in its owner's hand (reset when drawn/added).
+        self.turns_in_hand: int = 0
         # Power the owner may pay to remove this card from its host (Clever Disguise).
         self.removable_cost: int | None = removable_cost
         # Reduces every Power gain by this much while on the board (Robin Hood).

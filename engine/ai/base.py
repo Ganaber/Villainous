@@ -68,11 +68,14 @@ class AI:
             self.decide_move(game_state)
             self._advance_to(game_state, TurnState.ACTIONS)
             self.decide_actions(game_state)
-            game_state.offer_conditions(at_end=True)
-            self._end_turn(game_state)
-            game_state.offer_conditions()
         finally:
+            # Restore the default chooser before ending the turn, so the next
+            # player's start-of-turn abilities (e.g. the Sheriff) and any
+            # opponent conditions are decided by their own chooser, not this AI.
             game_state.chooser = previous
+        game_state.offer_conditions(at_end=True)
+        self._end_turn(game_state)
+        game_state.offer_conditions()
 
     def _advance_to(self, game_state, stage: TurnState) -> None:
         while game_state.turn_stage is not stage and not game_state.is_over():

@@ -1,0 +1,88 @@
+{
+  "actions": {
+    "ACTIVATE": 0.8153726976,
+    "DISCARD": 0.9172942848000001,
+    "FATE": 1.4495514624000003,
+    "GAIN_POWER": 1.6307453952,
+    "MOVE": 0.4831838208000003,
+    "PLAY_CARD": 0.0,
+    "REMOVE_ITEM": 2.038431744,
+    "VANQUISH": 3.2614907904
+  },
+  "fate_cards": {
+    "Alan-A-Dale": 2.7179089920000004,
+    "Clever Disguise": 3.2614907904,
+    "Friar Tuck": 4.892236185600001,
+    "King Richard": 9.784472371200001,
+    "Lady Kluck": 8.561413324800002,
+    "Little John": 17.887238553599996,
+    "Maid Marian": 2.7179089920000004,
+    "Robin Hood": 14.6767085568,
+    "Skippy": 1.2683575296000003,
+    "Steal from the Rich": 4.348654387200001,
+    "Toby": 1.2230590464000002
+  },
+  "tuning": {
+    "attached_power_fate_penalty": 0.12230590464,
+    "attached_power_stacked_penalty": 0.3057647616,
+    "attached_power_strength_bonus": 1.019215872,
+    "card_cost_penalty": 0.9172942848000001,
+    "friar_tuck_warrant_bonus": 2.174327193600001,
+    "gain_power_remaining_bonus": 0.24159191040000014,
+    "hero_location_ally_threat": 0.15099494400000002,
+    "hero_location_existing_hero_penalty": 2.0384317440000004,
+    "hero_target_base": 0.36238786560000014,
+    "hero_target_stored_power": 0.9172942848,
+    "hero_target_strength": 0.48922361856,
+    "imprison_location_bonus": 2.446118092800001,
+    "intimidation_vanquish_bonus": 0.7247757312000003,
+    "move_card_strength_bonus": 0.4586471424,
+    "nutsy_location_bonus": 1.2230590464000004,
+    "set_a_trap_vanquish_bonus": 0.8153726976000001,
+    "sir_hiss_covered_action_bonus": 1.8345885695999995,
+    "stolen_power_effect_per_power": 0.509607936,
+    "trigger_location_penalty": 1.2230590464000002
+  },
+  "tuning_comments_for_programmer": {
+    "attached_power_fate_penalty": "Penalty based on the hero's fate-card weight.",
+    "attached_power_stacked_penalty": "Penalty per Power already attached to a hero.",
+    "attached_power_strength_bonus": "Bonus for attaching stolen Power to strong heroes.",
+    "card_cost_penalty": "Subtracts this many points per Power of villain-card cost.",
+    "friar_tuck_warrant_bonus": "Adds value for each Warrant at the location that would contain the most Warrants.",
+    "gain_power_remaining_bonus": "Extra gain-Power urgency as Prince John approaches 20 Power.",
+    "hero_location_ally_threat": "Reduces hero-location value by nearby ally strength.",
+    "hero_location_existing_hero_penalty": "Reduces locations that already contain heroes.",
+    "hero_target_base": "Base value for a hero target.",
+    "hero_target_stored_power": "Adds stored hero Power multiplied by this value.",
+    "hero_target_strength": "Adds effective hero strength multiplied by this value.",
+    "imprison_location_bonus": "Scores Imprison higher when eligible heroes are split across locations, since a single isolated hero frees more board space.",
+    "intimidation_vanquish_bonus": "Bonus for Intimidation when a hero can be vanquished.",
+    "move_card_strength_bonus": "Adds a strength-based bonus when choosing which card to move.",
+    "nutsy_location_bonus": "Bonus per ally when placing allies at Nutsy's location.",
+    "set_a_trap_vanquish_bonus": "Bonus for Set a Trap when it can be used safely.",
+    "sir_hiss_covered_action_bonus": "Bonus for Sir Hiss when covered locations have actions.",
+    "stolen_power_effect_per_power": "Bonus per target Power from Steal from the Rich or Little John.",
+    "trigger_location_penalty": "Penalty per ally when placing allies at Trigger's location."
+  },
+  "villain_cards": {
+    "Beautiful Lovely Taxes": 1.2230590464,
+    "Bow and Arrows": 3.805072588800001,
+    "Cowardice": 122.30590463999998,
+    "Golden Arrow": 7.338354278399999,
+    "Greed": 101.9215872,
+    "Imprison": 4.076863488,
+    "Intimidation": 5.7076088832,
+    "King Richard's Crown": 5.435817984000002,
+    "Nutsy": 2.7179089920000004,
+    "Rhino Guards": 1.9931332608000005,
+    "Set a Trap": 2.717908992,
+    "Sheriff of Nottingham": 8.153726976,
+    "Sir Hiss": 8.153726976,
+    "Trigger": 1.6307453952000006,
+    "Warrant": 4.892236185600002,
+    "Wolf Archers": 3.114270720000001
+  }
+}
+
+
+
