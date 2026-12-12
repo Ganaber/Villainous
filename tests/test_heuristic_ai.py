@@ -22,7 +22,10 @@ from engine.ai.training import (
     flatten_fields,
     load_weights,
     perturb_weight,
+    resolve_ai_choice,
+    run_ai_vs_ai_test,
     run_heuristic_test,
+    write_ai_vs_ai_report,
     write_heuristic_test_report,
 )
 from engine.ai.match_logger import AIMatchLogger
@@ -118,6 +121,44 @@ class HeuristicAITests(unittest.TestCase):
 
         self.assertGreater(len(fields), 20)
         self.assertEqual(perturb_weight(5.0, 1.2), 6.0)
+
+    def test_resolve_ai_choice_accepts_registry_and_opponent_names(self):
+        self.assertEqual(resolve_ai_choice("heuristic"), "heuristic")
+        self.assertEqual(resolve_ai_choice("ISMCTS"), "ismcts")
+        self.assertEqual(resolve_ai_choice("random"), "random_action")
+        self.assertEqual(resolve_ai_choice(""), "heuristic")
+        self.assertEqual(
+            resolve_ai_choice("opponent_weights"),
+            "heuristic:opponent_weights",
+        )
+        self.assertEqual(
+            resolve_ai_choice("ismcts:opponent_weights"),
+            "ismcts:opponent_weights",
+        )
+        self.assertIsNone(resolve_ai_choice("not_an_ai"))
+        self.assertIsNone(resolve_ai_choice("heuristic:missing_weights"))
+
+    def test_ai_vs_ai_test_runs_any_pairing_and_reports(self):
+        result = run_ai_vs_ai_test(
+            "random_action",
+            "random_action",
+            requested_matches=1,
+            seed=1,
+        )
+
+        self.assertEqual(result.requested_matches, 1)
+        self.assertEqual(
+            result.ai_a_wins + result.ai_b_wins + result.draws,
+            2,
+        )
+        self.assertEqual(result.exceptions, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            report = write_ai_vs_ai_report(result, Path(directory))
+            report_text = report.read_text(encoding="utf-8")
+
+        self.assertIn("AI vs AI Test Report", report_text)
+        self.assertIn("random_action win rate", report_text)
         self.assertEqual(perturb_weight(5.0, 0.8), 4.0)
         self.assertEqual(perturb_weight(0.0, 1.2), 0.0)
 
@@ -683,6 +724,45 @@ class HeuristicAITests(unittest.TestCase):
         greed.turns_in_hand = 20
         chosen = ai._choose_discards([greed, cowardice], 1, 1, player)
         self.assertEqual(chosen, [greed])
+
+    def test_unplayable_hand_is_always_discarded(self):
+        """Regression: a hand of unplayable condition cards must be cycled.
+
+        Greed/Cowardice only play on an opponent's turn, so a hand of them can
+        never be played. The old code compared the RAW keep value against the
+        expected draw value, so Greed (value ~56) always looked worth keeping and
+        nothing was discarded. Both players then moved forever with a frozen
+        hand and the game never ended.
+        """
+        player = make_player()
+        player.setup(starting_power=0)
+        other = make_player()
+        other.username = "Player 2"
+
+        # Grab the cards BEFORE GameState.setup deals them into hands.
+        hand = [
+            find_card(player, const.GREED),
+            find_card(player, const.COWARDICE),
+        ]
+
+        game = GameState([player, other])
+        game.setup(starting_power=0)
+        ai = HeuristicAI(seed=1)
+
+        for card in hand:
+            card.turns_in_hand = 200
+
+        # None of these can be played on the owner's own turn.
+        for card in hand:
+            self.assertFalse(
+                ai._can_play_at(game, player, card, player.current_location())
+            )
+
+        chosen = ai._choose_discards(hand, 0, None, player, game)
+        self.assertEqual(
+            len(chosen), len(hand),
+            "every unplayable card should be discarded so the hand can cycle",
+        )
 
     def test_discard_action_score_rises_with_staleness_but_caps(self):
         player = make_player()

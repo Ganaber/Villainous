@@ -11,6 +11,20 @@ Select **Play back a log** from the main menu (or press `4`) to browse saved AI
 matches in `match_logs`. Select a `.txt` log with the mouse or arrow keys, then
 use Previous/Next or the left/right arrows to page through it. Escape backs out.
 
+AI vs AI and Human vs AI have a **Log match** checkbox (press `L` or `Space`) that
+writes a turn-by-turn log to `match_logs`. Headless training's `test` mode asks
+for **both** AIs (`AI A` and `AI B`), then matches, seed, and
+`Log games to match_logs? Number of games to log (0 = none)`; any value above 0
+writes one file per logged game (e.g. `heuristic_vs_random_g001_<timestamp>.txt`),
+so a 1000-match run does not flood the folder.
+
+Accepted AI names are the registry keys (`heuristic`, `ismcts`, `random_action`),
+weighted keys (`heuristic:opponent_weights`, `ismcts:opponent_weights`), or a bare
+opponent name (`opponent_weights`, which means `heuristic:opponent_weights`).
+When AI A is the plain `heuristic`, the tuned weights are used and the existing
+`heuristic_vs_*` reports are written; any other pairing writes an
+`ai_vs_ai_<a>_vs_<b>_<timestamp>.txt` report.
+
 The playable window also has an **Input State** button. Paste either a snapshot
 object or a fixture object from `engine/UI/example_screenshots.json`, then press
 Ctrl+V to paste and Ctrl+Enter to load it into the live game. The loader restores

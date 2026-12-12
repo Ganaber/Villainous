@@ -374,7 +374,8 @@ class HeuristicAI(AI):
             if context.player is None or not all(isinstance(card, Card) for card in options):
                 return super().choose_many(prompt, options, min_count, max_count)
             return self._choose_discards(
-                options, min_count, max_count, context.player
+                options, min_count, max_count, context.player,
+                context.game_state,
             )
 
         # which cards to use in a vanquish action
@@ -628,23 +629,39 @@ class HeuristicAI(AI):
         return value
 
     # deciding what to discard, if any
-    def _choose_discards(self, cards: Sequence[Card], min_count: int, max_count: int | None, player: Player) -> list[Card]:
+    def _choose_discards(self, cards: Sequence[Card], min_count: int, max_count: int | None, player: Player, game_state: "GameState | None" = None) -> list[Card]:
         limit = len(cards) if max_count is None else min(max_count, len(cards))
         if min_count > limit:
             raise ChoiceError("Cannot discard the required number of cards")
 
         replacement = self._expected_draw_value(player)
-        # Stale cards are cheaper to keep, so they sort first and get discarded.
+
+        # A card that cannot be played right now is dead weight: it does nothing
+        # for us and blocks a draw. Rank those first so a hand of unplayable
+        # condition cards can always be cycled instead of stalling forever.
+        def rank_value(card: Card) -> float:
+            keep = self._keep_value(card, player)
+            return keep - self._staleness_discount(card, keep)
+
+        def is_dead(card: Card) -> bool:
+            if game_state is None:
+                return False  # without the state we cannot judge playability
+            return not self._can_play_at(
+                game_state, player, card, player.current_location()
+            )
+
         ranked = sorted(
             cards,
-            key=lambda card: self._keep_value(card, player)
-            - self._staleness_discount(card, self._keep_value(card, player)),
+            key=lambda card: (0 if is_dead(card) else 1, rank_value(card)),
         )
         # Always satisfy the minimum; discard extra cards only if a draw is better.
         chosen = ranked[:min_count]
 
         for card in ranked[min_count:limit]:
-            if self._keep_value(card, player) >= replacement:
+            # Compare the SAME discounted value used for ranking. Using the raw
+            # keep value here meant an expensive-but-dead card (e.g. Greed at 56)
+            # never looked worse than a draw, so nothing was ever discarded.
+            if not is_dead(card) and rank_value(card) >= replacement:
                 break
             chosen.append(card)
         return chosen

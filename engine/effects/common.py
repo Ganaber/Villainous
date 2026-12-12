@@ -243,7 +243,10 @@ def discard_cards(cards: list[Card] | None = None, count: int | None = 1,
             chosen = game_state.choose_many(
                 f"Discard up to {ceiling} card(s)", list(target.hand),
                 min_count=floor, max_count=ceiling,
-                context=ChoiceContext(ChoicePurpose.DISCARD_CARDS, player=target))
+                context=ChoiceContext(
+                    ChoicePurpose.DISCARD_CARDS, player=target,
+                    game_state=game_state,
+                ))
         for card in chosen:
             if card not in target.hand:
                 raise ValueError(f"{card.name} was not in {target.username}'s hand")

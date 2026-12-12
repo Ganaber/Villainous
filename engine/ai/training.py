@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,14 +12,46 @@ from pathlib import Path
 
 from engine.ai.heuristic import DEFAULT_WEIGHTS_PATH, HeuristicAI
 from engine.ai.ismcts import ISMCTSAI
+from engine.ai.match_logger import AIMatchLogger
 from engine.ai.opponents import available_opponents, opponent_weights_path
 from engine.ai.random_action import RandomActionAI
-from engine.ai.registry import make_ai
+from engine.ai.registry import (
+    HEURISTIC_PREFIX,
+    ISMCTS_PREFIX,
+    ai_choice_label,
+    available_ai_choices,
+    available_ais,
+    make_ai,
+)
 from engine.game_state import GameState
 from engine.player import Player
 from engine.villains.prince_john.prince_john import PrinceJohn
 
-TURN_CAP = 25000
+TURN_CAP = 250
+
+
+def _report_progress(
+    progress: callable | None,
+    completed: int,
+    total: int,
+    started: float,
+) -> None:
+    """Call ``progress`` with an elapsed/ETA suffix.
+
+    Progress fires on EVERY match, not every 10th. A single ISMCTS match can
+    take over a minute, so a 10-match stride left the terminal silent for many
+    minutes and looked like the run had hung.
+    """
+    if progress is None:
+        return
+    elapsed = time.perf_counter() - started
+    if completed > 0:
+        per_match = elapsed / completed
+        remaining = max(0.0, per_match * (total - completed))
+        suffix = f"  [{elapsed:.0f}s elapsed, ~{remaining:.0f}s left]"
+    else:
+        suffix = ""
+    progress(completed, total, suffix)
 PERTURBATION = 0.20
 
 
@@ -61,6 +94,17 @@ class HeuristicVsOpponentResult:
     draws: int
     exceptions: int
     opponent_name: str
+
+
+@dataclass
+class AIVsAITestResult:
+    requested_matches: int
+    ai_a_wins: int
+    ai_b_wins: int
+    draws: int
+    exceptions: int
+    ai_a_name: str
+    ai_b_name: str
 
 
 def load_weights(path: Path = DEFAULT_WEIGHTS_PATH) -> dict:
@@ -303,10 +347,38 @@ def write_report(
     return report_path
 
 
+def _run_game_loop(
+    game: GameState,
+    logger: AIMatchLogger | None = None,
+) -> int:
+    """Play ``game`` to completion, optionally logging each turn.
+
+    Returns the number of exceptions raised by controllers.
+    """
+    exceptions = 0
+    while not game.is_over() and game.turn_num < TURN_CAP:
+        player = game.get_current_player()
+        before = logger.snapshot(game, player) if logger is not None else None
+        before_event_count = len(game.event_log)
+        try:
+            player.controller.take_turn(game)
+        except Exception:
+            exceptions += 1
+            break
+        if logger is not None:
+            logger.log_turn(game, player, before, before_event_count)
+    if logger is not None:
+        logger.finish(game)
+    return exceptions
+
+
 def play_heuristic_random_match(
     heuristic_weights: dict,
     heuristic_seat: int,
     seed: int,
+    log_dir: Path | None = None,
+    log_name: str | None = None,
+    log_title: str = "AI vs AI Match Log",
 ) -> MatchResult:
     random.seed(seed)
     game = GameState([
@@ -323,14 +395,11 @@ def play_heuristic_random_match(
     game.set_controller(game.players[heuristic_seat], heuristic)
     game.set_controller(game.players[1 - heuristic_seat], random_ai)
 
-    exceptions = 0
-    while not game.is_over() and game.turn_num < TURN_CAP:
-        player = game.get_current_player()
-        try:
-            player.controller.take_turn(game)
-        except Exception:
-            exceptions += 1
-            break
+    logger = (
+        AIMatchLogger(game, log_dir, name=log_name, title=log_title)
+        if log_dir is not None else None
+    )
+    exceptions = _run_game_loop(game, logger)
 
     return MatchResult(
         winner=game.winner,
@@ -344,6 +413,9 @@ def play_heuristic_vs_heuristic_match(
     weights_b: dict,
     seat_a: int,
     seed: int,
+    log_dir: Path | None = None,
+    log_name: str | None = None,
+    log_title: str = "AI vs AI Match Log",
 ) -> MatchResult:
     """Play one game: heuristic A (weights_a) vs heuristic B (weights_b)."""
     random.seed(seed)
@@ -358,14 +430,11 @@ def play_heuristic_vs_heuristic_match(
     game.set_controller(game.players[seat_a], ai_a)
     game.set_controller(game.players[1 - seat_a], ai_b)
 
-    exceptions = 0
-    while not game.is_over() and game.turn_num < TURN_CAP:
-        player = game.get_current_player()
-        try:
-            player.controller.take_turn(game)
-        except Exception:
-            exceptions += 1
-            break
+    logger = (
+        AIMatchLogger(game, log_dir, name=log_name, title=log_title)
+        if log_dir is not None else None
+    )
+    exceptions = _run_game_loop(game, logger)
 
     return MatchResult(
         winner=game.winner,
@@ -379,6 +448,9 @@ def play_heuristic_vs_ai_match(
     ai_key: str,
     heuristic_seat: int,
     seed: int,
+    log_dir: Path | None = None,
+    log_name: str | None = None,
+    log_title: str = "AI vs AI Match Log",
 ) -> MatchResult:
     """Play the tuned heuristic against any registry AI (e.g. ``ismcts``)."""
     random.seed(seed)
@@ -393,14 +465,11 @@ def play_heuristic_vs_ai_match(
     game.set_controller(game.players[heuristic_seat], heuristic)
     game.set_controller(game.players[1 - heuristic_seat], opponent)
 
-    exceptions = 0
-    while not game.is_over() and game.turn_num < TURN_CAP:
-        player = game.get_current_player()
-        try:
-            player.controller.take_turn(game)
-        except Exception:
-            exceptions += 1
-            break
+    logger = (
+        AIMatchLogger(game, log_dir, name=log_name, title=log_title)
+        if log_dir is not None else None
+    )
+    exceptions = _run_game_loop(game, logger)
 
     return MatchResult(
         winner=game.winner,
@@ -409,12 +478,70 @@ def play_heuristic_vs_ai_match(
     )
 
 
+def play_ai_vs_ai_match(
+    ai_a_key: str,
+    ai_b_key: str,
+    seat_a: int,
+    seed: int,
+    log_dir: Path | None = None,
+    log_name: str | None = None,
+    log_title: str = "AI vs AI Match Log",
+) -> MatchResult:
+    """Play one game between two registry AIs (any keys ``make_ai`` accepts)."""
+    random.seed(seed)
+    game = GameState([
+        make_player("Player 1"),
+        make_player("Player 2"),
+    ])
+    game.setup(starting_power=0)
+
+    ai_a = make_ai(ai_a_key, seed=seed)
+    ai_b = make_ai(ai_b_key, seed=seed)
+    game.set_controller(game.players[seat_a], ai_a)
+    game.set_controller(game.players[1 - seat_a], ai_b)
+
+    logger = (
+        AIMatchLogger(game, log_dir, name=log_name, title=log_title)
+        if log_dir is not None else None
+    )
+    exceptions = _run_game_loop(game, logger)
+
+    return MatchResult(
+        winner=game.winner,
+        turns=game.turn_num,
+        exceptions=exceptions,
+    )
+
+
+def _log_kwargs(
+    log_dir: Path | None,
+    log_name: str | None,
+    log_title: str,
+    game_index: int,
+    log_games: int,
+) -> dict:
+    """Build the logger kwargs for one game, or ``{}`` when not logging it."""
+    if log_dir is None or game_index >= log_games:
+        return {}
+    stem = log_name or "ai_match"
+    return {
+        "log_dir": log_dir,
+        "log_name": f"{stem}_g{game_index + 1:03d}",
+        "log_title": log_title,
+    }
+
+
 def run_heuristic_test(
     weights: dict,
     requested_matches: int,
     seed: int,
     progress: callable | None = None,
+    log_dir: Path | None = None,
+    log_games: int = 0,
+    log_name: str | None = None,
+    log_title: str = "Heuristic vs Random Match Log",
 ) -> HeuristicTestResult:
+    started = time.perf_counter()
     heuristic_wins = 0
     random_wins = 0
     draws = 0
@@ -425,11 +552,17 @@ def run_heuristic_test(
             weights,
             heuristic_seat=0,
             seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2, log_games
+            ),
         )
         heuristic_p2 = play_heuristic_random_match(
             weights,
             heuristic_seat=1,
             seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2 + 1, log_games
+            ),
         )
 
         for result, heuristic_seat in (
@@ -444,11 +577,9 @@ def run_heuristic_test(
             else:
                 random_wins += 1
 
-        if progress is not None and (
-            match_index % 10 == 0
-            or match_index == requested_matches - 1
-        ):
-            progress(match_index + 1, requested_matches)
+        _report_progress(
+            progress, match_index + 1, requested_matches, started
+        )
 
     return HeuristicTestResult(
         requested_matches=requested_matches,
@@ -502,8 +633,13 @@ def run_heuristic_vs_opponent_test(
     requested_matches: int,
     seed: int,
     progress: callable | None = None,
+    log_dir: Path | None = None,
+    log_games: int = 0,
+    log_name: str | None = None,
+    log_title: str = "Heuristic vs Opponent Match Log",
 ) -> HeuristicVsOpponentResult:
     """Test the heuristic weights against an opponent weights file."""
+    started = time.perf_counter()
     heuristic_wins = 0
     opponent_wins = 0
     draws = 0
@@ -515,12 +651,18 @@ def run_heuristic_vs_opponent_test(
             opponent_weights,
             seat_a=0,
             seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2, log_games
+            ),
         )
         heuristic_p2 = play_heuristic_vs_heuristic_match(
             weights,
             opponent_weights,
             seat_a=1,
             seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2 + 1, log_games
+            ),
         )
 
         for result, heuristic_seat in (
@@ -535,11 +677,9 @@ def run_heuristic_vs_opponent_test(
             else:
                 opponent_wins += 1
 
-        if progress is not None and (
-            match_index % 10 == 0
-            or match_index == requested_matches - 1
-        ):
-            progress(match_index + 1, requested_matches)
+        _report_progress(
+            progress, match_index + 1, requested_matches, started
+        )
 
     return HeuristicVsOpponentResult(
         requested_matches=requested_matches,
@@ -558,8 +698,13 @@ def run_heuristic_vs_ai_test(
     requested_matches: int,
     seed: int,
     progress: callable | None = None,
+    log_dir: Path | None = None,
+    log_games: int = 0,
+    log_name: str | None = None,
+    log_title: str = "Heuristic vs AI Match Log",
 ) -> HeuristicVsOpponentResult:
     """Test the tuned heuristic against any registry AI (e.g. ``ismcts``)."""
+    started = time.perf_counter()
     heuristic_wins = 0
     opponent_wins = 0
     draws = 0
@@ -571,12 +716,18 @@ def run_heuristic_vs_ai_test(
             ai_key,
             heuristic_seat=0,
             seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2, log_games
+            ),
         )
         heuristic_p2 = play_heuristic_vs_ai_match(
             weights,
             ai_key,
             heuristic_seat=1,
             seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2 + 1, log_games
+            ),
         )
 
         for result, heuristic_seat in (
@@ -591,11 +742,9 @@ def run_heuristic_vs_ai_test(
             else:
                 opponent_wins += 1
 
-        if progress is not None and (
-            match_index % 10 == 0
-            or match_index == requested_matches - 1
-        ):
-            progress(match_index + 1, requested_matches)
+        _report_progress(
+            progress, match_index + 1, requested_matches, started
+        )
 
     return HeuristicVsOpponentResult(
         requested_matches=requested_matches,
@@ -605,6 +754,99 @@ def run_heuristic_vs_ai_test(
         exceptions=exceptions,
         opponent_name=opponent_name,
     )
+
+
+def run_ai_vs_ai_test(
+    ai_a_key: str,
+    ai_b_key: str,
+    requested_matches: int,
+    seed: int,
+    progress: callable | None = None,
+    log_dir: Path | None = None,
+    log_games: int = 0,
+    log_name: str | None = None,
+    log_title: str = "AI vs AI Match Log",
+) -> AIVsAITestResult:
+    """Test any two registry AIs against each other, swapping seats each match."""
+    started = time.perf_counter()
+    ai_a_wins = 0
+    ai_b_wins = 0
+    draws = 0
+    exceptions = 0
+
+    for match_index in range(requested_matches):
+        a_p1 = play_ai_vs_ai_match(
+            ai_a_key,
+            ai_b_key,
+            seat_a=0,
+            seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2, log_games
+            ),
+        )
+        a_p2 = play_ai_vs_ai_match(
+            ai_a_key,
+            ai_b_key,
+            seat_a=1,
+            seed=seed + match_index,
+            **_log_kwargs(
+                log_dir, log_name, log_title, match_index * 2 + 1, log_games
+            ),
+        )
+
+        for result, ai_a_seat in (
+            (a_p1, 0),
+            (a_p2, 1),
+        ):
+            exceptions += result.exceptions
+            if result.winner is None:
+                draws += 1
+            elif result.winner == ai_a_seat:
+                ai_a_wins += 1
+            else:
+                ai_b_wins += 1
+
+        _report_progress(
+            progress, match_index + 1, requested_matches, started
+        )
+
+    return AIVsAITestResult(
+        requested_matches=requested_matches,
+        ai_a_wins=ai_a_wins,
+        ai_b_wins=ai_b_wins,
+        draws=draws,
+        exceptions=exceptions,
+        ai_a_name=ai_a_key,
+        ai_b_name=ai_b_key,
+    )
+
+
+def write_ai_vs_ai_report(
+    result: AIVsAITestResult,
+    report_dir: Path,
+) -> Path:
+    report_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_a = result.ai_a_name.replace(":", "-")
+    safe_b = result.ai_b_name.replace(":", "-")
+    report_path = report_dir / f"ai_vs_ai_{safe_a}_vs_{safe_b}_{timestamp}.txt"
+    total_games = result.requested_matches * 2
+    a_rate = result.ai_a_wins / total_games if total_games else 0.0
+    b_rate = result.ai_b_wins / total_games if total_games else 0.0
+    lines = [
+        f"AI vs AI Test Report ({result.ai_a_name} vs {result.ai_b_name})",
+        f"Timestamp: {datetime.now().isoformat(timespec='seconds')}",
+        f"Requested matches: {result.requested_matches}",
+        f"Total games: {total_games}",
+        f"{result.ai_a_name} wins: {result.ai_a_wins}",
+        f"{result.ai_a_name} win rate: {a_rate:.2%}",
+        f"{result.ai_b_name} wins: {result.ai_b_wins}",
+        f"{result.ai_b_name} win rate: {b_rate:.2%}",
+        f"Draws: {result.draws}",
+        f"Exceptions: {result.exceptions}",
+    ]
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
 
 
 def write_heuristic_vs_opponent_report(
@@ -658,6 +900,46 @@ def prompt_text(title: str, initial: str) -> str | None:
         print()
         return None
     return text or initial
+
+
+def resolve_ai_choice(text: str) -> str | None:
+    """Map a typed AI name to a registry key, or None if it is unknown.
+
+    Accepts plain registry keys (``heuristic``, ``ismcts``, ``random_action``),
+    explicit weighted keys (``heuristic:opponent_weights``), and bare opponent
+    names (``opponent_weights`` -> ``heuristic:opponent_weights``).
+    """
+    key = text.strip().lower()
+    if not key:
+        return "heuristic"
+    if key in ("random", "random_ai"):
+        return "random_action"
+    if key in available_ais():
+        return key
+    if key.startswith(HEURISTIC_PREFIX) or key.startswith(ISMCTS_PREFIX):
+        prefix, _, opponent = key.partition(":")
+        if opponent in available_opponents():
+            return f"{prefix}:{opponent}"
+        return None
+    if key in available_opponents():
+        return f"{HEURISTIC_PREFIX}{key}"
+    return None
+
+
+def prompt_ai_choice(role: str, initial: str) -> str | None:
+    """Prompt for one AI, re-asking until the name resolves (None on cancel)."""
+    choices = ", ".join(available_ai_choices())
+    while True:
+        text = prompt_text(
+            f"{role} ({choices}):",
+            initial,
+        )
+        if text is None:
+            return None
+        key = resolve_ai_choice(text)
+        if key is not None:
+            return key
+        print(f"Unknown AI {text!r}. Try one of: {choices}")
 
 
 def prompt_training_settings(
@@ -719,21 +1001,22 @@ def run_training(
     weights = load_weights(weights_path)
 
     mode_input = prompt_text(
-        "Training mode: 'train' or 'test' (heuristic vs random or an opponent):",
+        "Training mode: 'train' or 'test' (test picks two AIs to play each other):",
         "train",
     )
     if mode_input is None:
         return None
 
     if mode_input.lower() in ("test", "compare", "heuristic_vs_random"):
-        opponent_input = prompt_text(
-            "Opponent: 'random', 'ismcts', or an opponent name "
-            f"({', '.join(available_opponents())}):",
-            "random",
+        ai_a_key = prompt_ai_choice(
+            "AI A (the tuned heuristic when 'heuristic')",
+            "heuristic",
         )
-        if opponent_input is None:
+        if ai_a_key is None:
             return None
-        opponent_key = opponent_input.strip().lower()
+        ai_b_key = prompt_ai_choice("AI B (opponent)", "random_action")
+        if ai_b_key is None:
+            return None
 
         match_text = prompt_text("Matches (2 games per match):", "1000")
         if match_text is None:
@@ -753,20 +1036,53 @@ def run_training(
         except ValueError:
             seed = 1
 
-        if opponent_key in ("", "random", "random_action"):
-            def progress(completed: int, total: int) -> None:
-                print(
-                    f"\rTesting Heuristic vs Random: {completed}/{total} matches "
-                    f"({completed * 2}/{total * 2} games)",
-                    end="",
-                    flush=True,
-                )
+        log_text = prompt_text(
+            "Log games to match_logs? Number of games to log (0 = none):",
+            "0",
+        )
+        if log_text is None:
+            return None
+        try:
+            log_games = max(0, int(log_text))
+        except ValueError:
+            log_games = 0
+        log_dir = Path("match_logs") if log_games > 0 else None
+        if log_dir is not None:
+            print(
+                f"Logging the first {log_games} game(s) to {log_dir}/ "
+                f"(one file per game)."
+            )
 
+        label_a = ai_choice_label(ai_a_key)
+        label_b = ai_choice_label(ai_b_key)
+        log_stem = (
+            f"{ai_a_key}_vs_{ai_b_key}"
+            .replace(":", "-")
+            .replace("/", "-")
+        )
+        log_title = f"{label_a} vs {label_b} Match Log"
+
+        def progress(completed: int, total: int, suffix: str = "") -> None:
+            print(
+                f"\rTesting {label_a} vs {label_b}: "
+                f"{completed}/{total} matches "
+                f"({completed * 2}/{total * 2} games){suffix}",
+                end="",
+                flush=True,
+            )
+
+        # Keep the tuned-weights paths (and their report formats) when AI A is
+        # the plain heuristic; anything else is a generic AI vs AI test.
+        if ai_a_key == "heuristic" and ai_b_key == "random_action":
             result = run_heuristic_test(
                 weights,
                 requested_matches,
                 seed,
                 progress,
+                log_dir=log_dir,
+                log_games=log_games,
+                log_name=log_stem,
+                log_title=log_title,
             )
             print()
             return write_heuristic_test_report(
@@ -775,63 +1091,72 @@ def run_training(
                 Path("training_reports"),
             )
 
-        opponent_path = opponent_weights_path(opponent_key)
-        if opponent_key == "ismcts":
-            def progress(completed: int, total: int) -> None:
-                print(
-                    f"\rTesting Heuristic vs ISMCTS: {completed}/{total} matches "
-                    f"({completed * 2}/{total * 2} games)",
-                    end="",
-                    flush=True,
-                )
-
+        if ai_a_key == "heuristic" and ai_b_key == "ismcts":
             result = run_heuristic_vs_ai_test(
                 weights,
                 "ismcts",
-                opponent_key,
+                ai_b_key,
                 requested_matches,
                 seed,
                 progress,
+                log_dir=log_dir,
+                log_games=log_games,
+                log_name=log_stem,
+                log_title=log_title,
             )
             print()
             return write_heuristic_vs_opponent_report(
                 weights,
                 {},
+                ai_b_key,
+                result,
+                Path("training_reports"),
+            )
+
+        if ai_a_key == "heuristic" and ai_b_key.startswith(HEURISTIC_PREFIX):
+            opponent_key = ai_b_key[len(HEURISTIC_PREFIX):]
+            opponent_path = opponent_weights_path(opponent_key)
+            if not opponent_path.exists():
+                print(
+                    f"Unknown opponent {opponent_key!r}. "
+                    f"Available: {', '.join(available_opponents())}"
+                )
+                return None
+            opponent_weights = load_weights(opponent_path)
+            result = run_heuristic_vs_opponent_test(
+                weights,
+                opponent_weights,
+                opponent_key,
+                requested_matches,
+                seed,
+                progress,
+                log_dir=log_dir,
+                log_games=log_games,
+                log_name=log_stem,
+                log_title=log_title,
+            )
+            print()
+            return write_heuristic_vs_opponent_report(
+                weights,
+                opponent_weights,
                 opponent_key,
                 result,
                 Path("training_reports"),
             )
 
-        if not opponent_path.exists():
-            print(
-                f"Unknown opponent {opponent_key!r}. "
-                f"Available: {', '.join(available_opponents())}"
-            )
-            return None
-        opponent_weights = load_weights(opponent_path)
-
-        def progress(completed: int, total: int) -> None:
-            print(
-                f"\rTesting Heuristic vs {opponent_key}: "
-                f"{completed}/{total} matches "
-                f"({completed * 2}/{total * 2} games)",
-                end="",
-                flush=True,
-            )
-
-        result = run_heuristic_vs_opponent_test(
-            weights,
-            opponent_weights,
-            opponent_key,
+        result = run_ai_vs_ai_test(
+            ai_a_key,
+            ai_b_key,
             requested_matches,
             seed,
             progress,
+            log_dir=log_dir,
+            log_games=log_games,
+            log_name=log_stem,
+            log_title=log_title,
         )
         print()
-        return write_heuristic_vs_opponent_report(
-            weights,
-            opponent_weights,
-            opponent_key,
+        return write_ai_vs_ai_report(
             result,
             Path("training_reports"),
         )

@@ -25,13 +25,20 @@ def card_diff(before, after) -> tuple[list[str], list[str]]:
 
 
 class AIMatchLogger:
-    def __init__(self, game: GameState, report_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        game: GameState,
+        report_dir: Path | None = None,
+        name: str | None = None,
+        title: str = "AI vs AI Match Log",
+    ) -> None:
         directory = report_dir or Path("match_logs")
         directory.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.path = directory / f"ai_match_{timestamp}.txt"
+        stem = name or "ai_match"
+        self.path = directory / f"{stem}_{timestamp}.txt"
         self.lines = [
-            "AI vs AI Match Log",
+            title,
             f"Started: {datetime.now().isoformat(timespec='seconds')}",
             "",
             "Start:",

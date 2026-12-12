@@ -26,6 +26,22 @@ def new_game() -> GameState:
     return game
 
 
+# Tests pin their own search budget so they never depend on (or break when)
+# the interactive defaults change. These values are the minimum that keeps the
+# behavioural assertions (idle rate, Fate preference) passing; lowering them
+# makes the search too noisy to be decisive.
+TEST_ITERATIONS = 100
+TEST_ROLLOUT_TURNS = 6
+
+
+def test_ai(seed: int = 1, iterations: int = TEST_ITERATIONS, rollout_turns: int = TEST_ROLLOUT_TURNS):
+    ai = make_ai("ismcts", seed=seed)
+    ai.iterations = iterations
+    ai.rollout_turns = rollout_turns
+    ai.time_limit = None
+    return ai
+
+
 class ISMCTSTests(unittest.TestCase):
     def test_registry_exposes_ismcts_and_weighted_variants(self):
         choices = available_ai_choices()
@@ -136,7 +152,7 @@ class ISMCTSTests(unittest.TestCase):
 
     def test_take_turn_runs_without_error(self):
         game = new_game()
-        game.set_controller(game.players[0], make_ai("ismcts", seed=1))
+        game.set_controller(game.players[0], test_ai(seed=1))
         game.set_controller(game.players[1], make_ai("heuristic", seed=1))
 
         for _ in range(2):
@@ -150,7 +166,7 @@ class ISMCTSTests(unittest.TestCase):
         from engine.turn_state import TurnState
 
         game = new_game()
-        ai = make_ai("ismcts", seed=1)
+        ai = test_ai(seed=1)
         game.set_controller(game.players[0], ai)
         game.set_controller(game.players[1], make_ai("heuristic", seed=2))
 
@@ -177,8 +193,8 @@ class ISMCTSTests(unittest.TestCase):
     def test_ismcts_usually_acts_when_actions_are_available(self):
         """The AI should not idle when a real action is available."""
         game = new_game()
-        game.set_controller(game.players[0], make_ai("ismcts", seed=1))
-        game.set_controller(game.players[1], make_ai("ismcts", seed=51))
+        game.set_controller(game.players[0], test_ai(seed=1))
+        game.set_controller(game.players[1], test_ai(seed=51))
 
         idle = 0
         turns = 0
@@ -222,8 +238,8 @@ class ISMCTSTests(unittest.TestCase):
         fate_chosen = 0
         for seed in (1, 2, 3):
             game = new_game()
-            game.set_controller(game.players[0], make_ai("ismcts", seed=seed))
-            game.set_controller(game.players[1], make_ai("ismcts", seed=seed + 100))
+            game.set_controller(game.players[0], test_ai(seed=seed))
+            game.set_controller(game.players[1], test_ai(seed=seed + 100))
             for _ in range(25):
                 if game.is_over():
                     break

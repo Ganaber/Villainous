@@ -52,6 +52,7 @@ class ChoiceContext:
     target_player: Player | None = None
     card: Card | None = None
     required_strength: int | None = None
+    game_state: "GameState | None" = None
 
 
 class ChoiceError(Exception):

@@ -62,6 +62,23 @@ STOP_PENALTY = 0.01
 # lost game. A mild penalty keeps it in contention instead of abandoning it.
 ILLEGAL_ACTION_PENALTY = 0.15
 
+# Leaf weights. Power progress is the win condition and leads at weight 1.0.
+# Board development must be worth roughly what it costs: playing a 3-cost ally
+# spends 0.15 of power value, so the board term needs enough weight that the ally
+# is not a net loss. 0.05 was tuned empirically: lower and the AI never builds a
+# board, higher and it hoards cards and stalls instead of gaining Power.
+BOARD_WEIGHT = 0.05
+HAND_WEIGHT = 0.002
+# Power denial: rewards keeping the opponent suppressed even when the viewer is
+# not gaining. Off by default because it can make both sides fate each other
+# forever instead of racing to 20.
+DENIAL_WEIGHT = 0.0
+# Closeness to the win threshold. The progress term is a DIFFERENCE, so it scores
+# "both at 0" and "both at 18" identically. That is wrong: at 18 you are one turn
+# from winning. This term rewards absolute progress, which breaks the Fate
+# tug-of-war stalemate where neither side can hold a lead.
+CLOSENESS_WEIGHT = 0.0
+
 
 # ===== Determinization =====
 def _all_cards_of(player: "Player") -> list[Card]:
@@ -224,7 +241,16 @@ def _hand_value(player: "Player", scorer: HeuristicAI) -> float:
 
 
 # this is NOT zero sum
-def _position_value(game_state: "GameState", viewer_index: int, scorer: HeuristicAI) -> float:
+def _position_value(
+    game_state: "GameState",
+    viewer_index: int,
+    scorer: HeuristicAI,
+    board_weight: float = BOARD_WEIGHT,
+    hand_weight: float = HAND_WEIGHT,
+    denial_weight: float = DENIAL_WEIGHT,
+    closeness_weight: float = CLOSENESS_WEIGHT,
+    opponent_weight: float = 1.0,
+) -> float:
     if game_state.winner is not None:
         return 1.0 if game_state.winner == viewer_index else -1.0  # win/loss check
     viewer = game_state.players[viewer_index]
@@ -233,10 +259,23 @@ def _position_value(game_state: "GameState", viewer_index: int, scorer: Heuristi
     # Power is the win condition, so it leads. Board development must be worth
     # roughly what it costs: playing a 3-cost ally spends 0.15 of power value, so
     # the board term needs enough weight that the ally is not a net loss.
-    progress = (viewer.power.amount - opponent.power.amount) / win  # (-1,1)
+    # 0.05 was tuned empirically: lower and the AI never builds a board, higher
+    # and it hoards cards and stalls instead of gaining Power.
+    # opponent_weight < 1 discounts the opponent's Power. During a rollout the
+    # opponent's gains are mostly draw luck, not a response to our action, so
+    # counting them fully injects noise into every arm's score.
+    progress = (
+        viewer.power.amount - opponent_weight * opponent.power.amount
+    ) / win  # (-1,1)
     board = _board_value(viewer, scorer) - _board_value(opponent, scorer)
     hand = _hand_value(viewer, scorer) - _hand_value(opponent, scorer)
-    return progress + 0.15 * board + 0.002 * hand
+    # Optional power-denial term: rewards keeping the opponent suppressed even
+    # when the viewer is not gaining. Off by default (0.0) because it can make
+    # both sides fate each other forever instead of racing to 20.
+    denial = -denial_weight * (opponent.power.amount / win)
+    # Absolute progress toward 20, so "both at 18" scores better than "both at 0".
+    closeness = closeness_weight * (viewer.power.amount / win)
+    return progress + closeness + board_weight * board + hand_weight * hand + denial
 
 
 # ===== One simulated turn =====
@@ -296,22 +335,207 @@ def _ucb_select(
     return best_arm
 
 
+# ===== Turn tree =====
+# A node stores only the ARM that led to it, never a game state. Each iteration
+# replays the arm path on a freshly determinized copy, which is what makes this
+# a true information-set search: the tree is shared, the hidden world is not.
+class _Node:
+    __slots__ = (
+        "parent", "arm", "children", "visits", "value", "untried", "prior",
+        "priors",
+    )
+
+    def __init__(
+        self, parent: "_Node | None" = None, arm: object = None,
+        prior: float = 0.0,
+    ) -> None:
+        self.parent = parent
+        self.arm = arm
+        self.children: dict[object, "_Node"] = {}
+        self.visits = 0
+        self.value = 0.0
+        self.untried: list = []  # arms not yet expanded from this node
+        self.prior = prior  # heuristic prior probability of this arm
+        self.priors: dict = {}  # prior for each arm still in ``untried``
+
+
+def _action_arms(location: "Location") -> list:
+    """Stable action arms.
+
+    ``available_actions()`` returns a DIFFERENT list depending on which actions
+    are already used (Sir Hiss reopens covered top actions), so a flat slot index
+    can point at the wrong action after a copy. Encoding the zone and the index
+    within that zone's own list is stable across deepcopy and across turns.
+    """
+    available = {id(action) for action in location.available_actions()}
+    arms = []
+    for zone, actions in (
+        ("top", location.top_actions),
+        ("bottom", location.bottom_actions),
+    ):
+        for index, action in enumerate(actions):
+            if id(action) in available and not action.used_this_turn:
+                arms.append(("action", zone, index))
+    arms.append(("stop",))  # stop acting and end the turn
+    return arms
+
+
+def _decision_arms(state: "GameState", viewer_index: int | None = None) -> list:
+    """Arms available at the current decision point (empty = turn is over)."""
+    if state.is_over():
+        return []
+    if viewer_index is not None and state.current_player_index != viewer_index:
+        # The tree plans only the viewer's own turn. Without this the search
+        # grows into the opponent's turn and the play-out would hijack it.
+        return []
+    player = state.get_current_player()
+    stage = state.turn_stage
+    if stage is TurnState.MOVING:
+        if player.has_moved:
+            return [("advance",)]
+        return [
+            ("move", index)
+            for index in range(len(player.board.locations))
+            if index != player.mover_location
+        ]
+    if stage is TurnState.ACTIONS:
+        location = player.current_location()
+        if location is None:
+            return [("stop",)]
+        return _action_arms(location)
+    return [("advance",)]
+
+
+def _apply_arm(state: "GameState", arm: tuple) -> None:
+    """Perform one arm on ``state`` (mutates it)."""
+    kind = arm[0]
+    if kind == "move":
+        state.get_current_player().move_mover(arm[1])
+        state.advance_turn_stage()  # MOVING -> ACTIONS
+    elif kind == "action":
+        location = state.get_current_player().current_location()
+        if location is not None:
+            zone, index = arm[1], arm[2]
+            actions = (
+                location.top_actions if zone == "top"
+                else location.bottom_actions
+            )
+            if 0 <= index < len(actions):
+                actions[index].do_action(state)
+    elif kind == "stop":
+        # Run out the rest of the turn (draw, end, hand to the next player).
+        guard = 0
+        while (not state.is_over()
+               and state.turn_stage is not TurnState.START_OF_TURN
+               and guard < 20):
+            state.advance_turn_stage()
+            guard += 1
+    else:  # "advance"
+        state.advance_turn_stage()
+
+
+def _fast_forward(state: "GameState") -> None:
+    """Advance through stages that need no decision, stopping at MOVING/ACTIONS."""
+    guard = 0
+    while not state.is_over() and guard < 20:
+        guard += 1
+        stage = state.turn_stage
+        if stage is TurnState.ACTIONS:
+            return
+        if stage is TurnState.MOVING:
+            if not state.get_current_player().has_moved:
+                return
+            state.advance_turn_stage()
+            continue
+        state.advance_turn_stage()
+
+
+def _arm_priors(state: "GameState", arms: list, scorer: HeuristicAI) -> dict:
+    """Heuristic prior probability for each arm, normalized to sum to 1.
+
+    This is what makes the search *refine* the tuned heuristic instead of
+    replacing it with rollout noise. Without a prior, ISMCTS using the same
+    weights as its rollout policy can only tie the heuristic or lose to it.
+    """
+    player = state.get_current_player()
+    location = player.current_location()
+    raw: dict = {}
+    for arm in arms:
+        kind = arm[0]
+        score = 0.0
+        try:
+            if kind == "action" and location is not None:
+                zone, index = arm[1], arm[2]
+                actions = (
+                    location.top_actions if zone == "top"
+                    else location.bottom_actions
+                )
+                if 0 <= index < len(actions):
+                    score = scorer.score_action(state, actions[index], location)
+            elif kind == "move":
+                score = scorer.score_location(state, arm[1])
+        except Exception:
+            score = 0.0
+        raw[arm] = max(0.0, float(score))
+
+    # Floor so no arm is starved of exploration (notably "stop").
+    floor = 0.05 * max(raw.values(), default=0.0)
+    raw = {arm: value + floor for arm, value in raw.items()}
+    total = sum(raw.values())
+    if total <= 0:
+        uniform = 1.0 / len(arms) if arms else 0.0
+        return {arm: uniform for arm in arms}
+    return {arm: value / total for arm, value in raw.items()}
+
+
+def _puct_child(node: _Node, c_puct: float) -> _Node:
+    """Pick the child with the best PUCT score.
+
+        score = Q + c_puct * P * sqrt(N_parent) / (1 + N_child)
+
+    Q is the mean value, P the heuristic prior. A high prior gets explored
+    early; as visits accumulate the Q term takes over. This is the AlphaZero
+    selection rule, and it is what lets the search trust the tuned weights
+    until it has evidence to override them.
+    """
+    total = sum(child.visits for child in node.children.values())
+    sqrt_total = math.sqrt(total) if total > 0 else 1.0
+    best = None
+    best_score = -math.inf
+    for child in node.children.values():
+        q = child.value / child.visits if child.visits else 0.0
+        u = c_puct * child.prior * sqrt_total / (1 + child.visits)
+        score = q + u
+        if score > best_score:
+            best_score = score
+            best = child
+    return best if best is not None else next(iter(node.children.values()))
+
+
 class ISMCTSAI(AI):
     """Information Set MCTS guided by the tuned heuristic weights."""
 
     name = "ISMCTS AI"
 
-    def __init__(self, seed: int | None = None, weights_path: str | Path = None, weights_override: dict | None = None, iterations: int = 100, rollout_turns: int = 6, temperature: float = 0.6, top_k: int = 3, exploration: float = 1.2, time_limit: float | None = 30.0,) -> None:
+    def __init__(self, seed: int | None = None, weights_path: str | Path = None, weights_override: dict | None = None, iterations: int = 100, rollout_turns: int = 6, temperature: float = 0.6, top_k: int = 3, exploration: float = 1.2, time_limit: float | None = None, board_weight: float = BOARD_WEIGHT, hand_weight: float = HAND_WEIGHT, denial_weight: float = DENIAL_WEIGHT, closeness_weight: float = CLOSENESS_WEIGHT, opponent_weight: float = 1.0, future_weight: float = 0.3,) -> None:
         super().__init__(seed)
         path = Path(weights_path) if weights_path else DEFAULT_WEIGHTS_PATH # json file path
         source = deepcopy(weights_override) if weights_override is not None \
             else _read_weights(path)
         self._weights = _validate_weights(deepcopy(source), path)
 
-        self.iterations = max(1, int(iterations))  # futures looked at per decision, default 80
-        self.rollout_turns = max(1, int(rollout_turns))  # player-turns simulated ahead, default 6
+        # Defaults are tuned for interactive play (~0.5s/turn). Evaluation runs
+        # (sweep_ismcts) raise these explicitly; 400/20 costs ~3.7s/turn.
+        self.iterations = max(1, int(iterations))  # tree iterations per turn
+        self.rollout_turns = max(1, int(rollout_turns))  # player-turns simulated ahead
         self.exploration = float(exploration)  # UCB1 explore balance (does it try new things, or stick with the 'best')
-        self.time_limit = time_limit  # optional per-decision cap
+        self.time_limit = time_limit  # optional per-turn cap; None = run every iteration
+        self.board_weight = float(board_weight)  # leaf weight for board development
+        self.hand_weight = float(hand_weight)  # leaf weight for cards in hand
+        self.denial_weight = float(denial_weight)  # leaf weight for suppressing the opponent
+        self.closeness_weight = float(closeness_weight)  # leaf weight for absolute progress to 20
+        self.opponent_weight = float(opponent_weight)  # how much the opponent's Power counts
+        self.future_weight = float(future_weight)  # blend: rollout value vs immediate delta
 
         # Greedy tuned heuristic, used for sub-choices and leaf scoring.
         self._heuristic = HeuristicAI(weights_override=deepcopy(self._weights))
@@ -326,10 +550,23 @@ class ISMCTSAI(AI):
             for _ in range(2)
         ]
 
+    # ---- Leaf scoring
+    def _leaf_value(self, game_state: "GameState", viewer_index: int) -> float:
+        """Score a position using this AI's configured leaf weights."""
+        return _position_value(
+            game_state,
+            viewer_index,
+            self._heuristic,
+            board_weight=self.board_weight,
+            hand_weight=self.hand_weight,
+            denial_weight=self.denial_weight,
+            closeness_weight=self.closeness_weight,
+            opponent_weight=self.opponent_weight,
+        )
+
     # ---- Chooser delegation (sub-choices use the tuned heuristic directly)
     def choose(self, prompt, options, disabled=(), context=None):
         return self._heuristic.choose(prompt, options, disabled, context=context) # basic heuristic being used
-
     def choose_many(self, prompt, options, min_count=0, max_count=None, context=None):
         return self._heuristic.choose_many( # basic heuristic being used
             prompt, options, min_count, max_count, context=context
@@ -353,124 +590,158 @@ class ISMCTSAI(AI):
             player.move_mover(choice)  # change the REAL game state here
 
     def decide_actions(self, game_state: "GameState") -> None:
+        """Plan the whole turn with the tree, then play it out."""
         player = game_state.get_current_player()
         if player.current_location() is None:
             return
+        self._tree_search(game_state)
 
-        attempted: set[int] = set()  # ids of actions already tried this turn
-        while not game_state.is_over():
-            location = player.current_location()
-            if location is None:
-                break
-            # Arms are the Action OBJECTS, not list indices: available_actions()
-            # changes shape when a location becomes covered, so indices are not
-            # stable identities across search iterations.
-            candidates = [
-                action for action in location.available_actions()
-                if not action.used_this_turn and id(action) not in attempted
-            ]
-            if not candidates:
-                break
-            choice = self._choose_action(game_state, candidates)
-            if choice is None:
-                break
-            attempted.add(id(choice))
-            try:
-                choice.do_action(game_state)
-            except ChoiceCancelled:
-                continue  # cancelled actions stay available
-            except Exception:
-                continue  # keep the turn alive on a bad action
-
-    def _choose_action(
-        self, game_state: "GameState", candidates: list
-    ) -> object:
-        """Pick one Action to perform, or None to stop acting."""
-        options = list(candidates) + [None]  # None = the "stop" arm
-
-        # Arms are Action objects from the REAL game. deepcopy gives the copy its
-        # own Action instances, so identity cannot be used to find them again.
-        # Instead remember each arm's slot in its location's action list and
-        # resolve that slot on the copy (the list order is stable for a location).
-        location = game_state.get_current_player().current_location()
-        slots = {}
-        if location is not None:
-            for slot, action in enumerate(location.available_actions()):
-                slots[id(action)] = slot
-
-        def apply_action(sim: "GameState", action) -> None:
-            if action is None:
-                return  # stopping changes nothing
-            slot = slots.get(id(action))
-            if slot is None:
-                return
-            sim_location = sim.get_current_player().current_location()
-            if sim_location is None:
-                return
-            sim_actions = sim_location.available_actions()
-            if 0 <= slot < len(sim_actions):
-                sim_actions[slot].do_action(sim)
-
-        return self._search(game_state, options, apply_action)
-
-    # ---- Search ---- CORE TREE LOOP ----
+    # ---- Search ---- TREE LOOP ----
     def _search(self, game_state: "GameState", candidates: list, apply) -> object:
+        """Legacy single-decision search, kept for move selection.
+
+        ``candidates`` are location indices; ``apply`` performs one on a copy.
+        """
         if not candidates:
             return None
         if len(candidates) == 1:
-            return candidates[0]  # nothing to decide
+            return candidates[0]
 
         viewer_index = game_state.current_player_index
-        # Arms are whatever the caller passes (Action objects, location indices,
-        # or None for "stop"); they must be stable identities, not list positions.
         stats: dict[object, list[float]] = {arm: [0, 0.0] for arm in candidates}
         rng = random.Random(self._random.getrandbits(32))
-        deadline = (  # optional wall-clock cutoff
+        deadline = (
             time.monotonic() + self.time_limit
             if self.time_limit is not None else None
         )
 
-        # iterating x (default=100) times
         for _ in range(self.iterations):
             if deadline is not None and time.monotonic() >= deadline:
-                break # time's up
-            choice = _ucb_select(stats, self.exploration)  # which arm to sample
-            sim = self._copy(game_state)  # fresh copy each rollout
-            determinize(sim, viewer_index, rng)  # sample a plausible hidden world
-            # Baseline before the action, so the immediate score is a DELTA.
-            # A delta cancels the shared board/hand noise that would otherwise
-            # swamp a single action's small effect (e.g. +1 Power = 0.05).
-            baseline = _position_value(sim, viewer_index, self._heuristic)
+                break
+            choice = _ucb_select(stats, self.exploration)
+            sim = self._copy(game_state)
+            determinize(sim, viewer_index, rng)
+            baseline = self._leaf_value(sim, viewer_index)
             try:
-                apply(sim, choice)  # play our current test action
+                apply(sim, choice)
             except Exception:
-                # The action could not run (e.g. no playable card). That is not a
-                # lost game, so penalise mildly and keep the arm in contention.
                 stats[choice][0] += 1
                 stats[choice][1] -= ILLEGAL_ACTION_PENALTY
                 continue
-            immediate = _position_value(sim, viewer_index, self._heuristic) - baseline
+            immediate = self._leaf_value(sim, viewer_index) - baseline
             if not sim.is_over():
                 try:
-                    self._rollout(sim, rng)  # heuristic plays both players looking ahead
+                    self._rollout(sim, rng)
                 except Exception:
-                    pass  # a broken rollout still scores the leaf
-            future = _position_value(sim, viewer_index, self._heuristic)
-            # Blend: the immediate delta is the signal, the rollout is context.
-            value = 0.7 * immediate + 0.3 * future
-            if choice is None:
-                value -= STOP_PENALTY  # idling is a last resort, not a default
+                    pass
+            future = self._leaf_value(sim, viewer_index)
+            value = (
+                (1.0 - self.future_weight) * immediate
+                + self.future_weight * future
+            )
             stats[choice][0] += 1
             stats[choice][1] += value
 
-        best = max(  # highest mean value
+        return max(
             stats,
             key=lambda arm: (
                 stats[arm][1] / stats[arm][0]
                 if stats[arm][0] else -math.inf
             ),
         )
-        return best
+
+    def _tree_search(self, game_state: "GameState") -> None:
+        """Plan and play the whole turn with a real MCTS tree.
+
+        Each iteration replays the chosen arm path on a freshly determinized
+        copy, so the tree is shared across hidden worlds (information-set MCTS).
+        """
+        viewer_index = game_state.current_player_index
+        root = _Node()
+        rng = random.Random(self._random.getrandbits(32))
+        deadline = (
+            time.monotonic() + self.time_limit
+            if self.time_limit is not None else None
+        )
+
+        for _ in range(self.iterations):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            sim = self._copy(game_state)
+            determinize(sim, viewer_index, rng)
+            _fast_forward(sim)
+            if sim.is_over():
+                continue
+
+            # Baseline BEFORE any arm is applied, on this same determinized copy.
+            # Scoring the delta (after - before) cancels the shared board/hand
+            # noise that otherwise swamps a single action's small effect
+            # (+1 Power is only 0.05). Without this the tree sees pure noise.
+            baseline = self._leaf_value(sim, viewer_index)
+
+            # --- Selection: walk down the tree, replaying arms on the copy ---
+            node = root
+            path = [node]
+            while not node.untried and node.children and not sim.is_over():
+                node = _puct_child(node, self.exploration)
+                path.append(node)
+                try:
+                    _apply_arm(sim, node.arm)
+                except Exception:
+                    break
+                _fast_forward(sim)
+
+            # --- Expansion: try one new arm ---
+            immediate = 0.0
+            if not sim.is_over():
+                if not node.untried:
+                    node.untried = _decision_arms(sim, viewer_index)
+                    node.priors = _arm_priors(sim, node.untried, self._heuristic)
+                if node.untried:
+                    arm = node.untried.pop(rng.randrange(len(node.untried)))
+                    prior = node.priors.get(arm, 0.0)
+                    child = _Node(parent=node, arm=arm, prior=prior)
+                    node.children[arm] = child
+                    path.append(child)
+                    try:
+                        _apply_arm(sim, arm)
+                    except Exception:
+                        pass
+                    _fast_forward(sim)
+                    # The arm's own effect, measured against the pre-arm baseline.
+                    immediate = self._leaf_value(sim, viewer_index) - baseline
+
+            # --- Simulation: roll out the rest of the turn ---
+            if not sim.is_over():
+                try:
+                    self._rollout(sim, rng)
+                except Exception:
+                    pass
+
+            # --- Backpropagation ---
+            # Blend the low-variance immediate delta with the rollout's context.
+            # The rollout alone is too noisy at 100 iterations to rank arms.
+            future = self._leaf_value(sim, viewer_index)
+            value = (
+                (1.0 - self.future_weight) * immediate
+                + self.future_weight * future
+            )
+            for visited in path:
+                visited.visits += 1
+                visited.value += value
+
+        # --- Play the most-visited line from the root ---
+        guard = 0
+        while root.children and not game_state.is_over() and guard < 40:
+            guard += 1
+            root = max(root.children.values(), key=lambda child: child.visits)
+            try:
+                _apply_arm(game_state, root.arm)
+            except Exception:
+                break
+            if game_state.current_player_index != viewer_index:
+                break  # the turn ended; never play the opponent's arms
+            _fast_forward(game_state)
 
     def _rollout(self, game_state: "GameState", rng: random.Random) -> None:
         for index, player in enumerate(game_state.players):
