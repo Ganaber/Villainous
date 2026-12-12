@@ -319,7 +319,7 @@ def run_log_playback(
         width, height = screen.get_size()
         screen.fill(BACKGROUND_COLOR)
         title = pygame.font.SysFont("consolas", 42, bold=True).render(
-            "PLAY BACK A LOG", True, (255, 198, 66),
+            "READ A LOG", True, (255, 198, 66),
         )
         screen.blit(title, title.get_rect(center=(width // 2, 70)))
         list_top = 124
